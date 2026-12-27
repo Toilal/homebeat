@@ -99,6 +99,7 @@ impl Fake {
             retries: [short; 4],
             certificate: short,
             address: short,
+            opening: Duration::from_secs(10),
         }
     }
 
@@ -383,6 +384,17 @@ impl Running {
     async fn ask(&self, stream: &mut TlsStream<TcpStream>, path: &str) {
         let request = format!("GET {path} HTTP/1.1\r\nhost: {}\r\n\r\n", self.config.name);
         stream.write_all(request.as_bytes()).await.unwrap();
+    }
+
+    /// Sends it in plain `http`, and reads until the connection is closed.
+    async fn plain(&self, request: &str) -> String {
+        let mut stream = TcpStream::connect(self.config.listen).await.unwrap();
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut answer = String::new();
+        let reading = stream.read_to_string(&mut answer);
+        let ended = timeout(Duration::from_secs(5), reading).await;
+        ended.expect("it is not closed").unwrap();
+        answer
     }
 
     async fn stop(self) {
@@ -824,6 +836,74 @@ async fn homebeat_stops_while_a_page_is_open() {
     let mut page = running.get("/api/events").await;
     read_until(&mut page, "text/event-stream").await;
     running.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn plain_http_is_led_to_the_https_address() {
+    let fake = Fake::start().await;
+    let folder = tempfile::tempdir().unwrap();
+    let running = run(&fake, &config(DESEC), &folder.path().join("https"));
+    let https = running
+        .until("served", |https| https.address.is_some())
+        .await;
+    let address = https.address.unwrap();
+    running.connect().await;
+
+    for host in ["home.example.org", "192.0.2.7:8443", "example.com"] {
+        let request = format!("GET /parametres?a=1 HTTP/1.1\r\nhost: {host}\r\n\r\n");
+        let answer = running.plain(&request).await;
+        assert!(answer.starts_with("HTTP/1.1 307 "), "{answer}");
+        let location = format!("\r\nlocation: {address}/parametres?a=1\r\n");
+        assert!(answer.contains(&location), "{answer}");
+    }
+
+    let body = "x".repeat(100_000);
+    let request = format!(
+        "POST /api/devices HTTP/1.1\r\nhost: a\r\ncontent-length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    let answer = running.plain(&request).await;
+    assert!(answer.starts_with("HTTP/1.1 307 "), "{answer}");
+    assert!(answer.ends_with("\r\n\r\n"), "{answer}");
+    running.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connection_that_says_nothing_is_closed_and_holds_up_no_other() {
+    let fake = Fake::start().await;
+    let folder = tempfile::tempdir().unwrap();
+    let services = Services {
+        opening: Duration::from_secs(2),
+        ..fake.services()
+    };
+    let file = folder.path().join("https");
+    let running = run_on(&fake, services, &config(DESEC), &file);
+    running.connect().await;
+
+    let started = Instant::now();
+    let page = async {
+        let mut page = running.get("/api/status").await;
+        read_until(&mut page, "200 OK").await;
+        started.elapsed()
+    };
+    let (nothing, unfinished, page) = tokio::join!(
+        running.plain(""),
+        running.plain("GET / HTTP/1.1\r\nhost: a\r\n"),
+        page
+    );
+    assert_eq!((nothing.as_str(), unfinished.as_str()), ("", ""));
+    assert!(started.elapsed() >= Duration::from_secs(2));
+    assert!(page < Duration::from_secs(2), "{page:?}");
+    running.stop().await;
+}
+
+#[test]
+fn the_port_is_left_out_of_the_address_when_it_is_the_usual_one() {
+    let mut config = config(DESEC);
+    config.listen.set_port(443);
+    assert_eq!(address_of(&config), "https://home.example.org");
+    config.listen.set_port(8443);
+    assert_eq!(address_of(&config), "https://home.example.org:8443");
 }
 
 #[tokio::test(flavor = "multi_thread")]

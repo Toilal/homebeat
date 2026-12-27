@@ -46,8 +46,9 @@ table of `homebeat.toml`, which `homebeat.example.toml` describes:
   opens the whole account.
 
 homebeat makes the name lead to its address on the local network, asks for the certificate, then
-listens on port 8443. The settings page gives the address to open, or tells what failed. `http`
-stays as it is, for when the internet or the certificate is missing.
+listens on port 8443. The settings page gives the address to open, or tells what failed. Opened
+with `http://`, that port leads to the `https` address. The `http` port, 8080, stays as it is, for
+when the internet or the certificate is missing.
 
 To know:
 
