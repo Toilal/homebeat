@@ -15,6 +15,7 @@ export const useDevicesStore = defineStore('devices', () => {
   const added = ref<Device[]>([])
   const discovered = ref<Device[]>([])
   const loaded = ref(false)
+  const unreachable = ref(false)
   const error = ref('')
   const start = latest()
   const changing = new Set<string>()
@@ -26,8 +27,9 @@ export const useDevicesStore = defineStore('devices', () => {
       if (!isLatest()) return
       ;[added.value, discovered.value] = answers
       loaded.value = true
+      unreachable.value = false
     } catch {
-      // The footer tells that the service does not answer.
+      if (isLatest()) unreachable.value = true
     }
   }
 
@@ -66,5 +68,5 @@ export const useDevicesStore = defineStore('devices', () => {
       `${device.name} n’a pas pu être retiré.`,
     )
 
-  return { added, discovered, loaded, error, load, add, remove }
+  return { added, discovered, loaded, unreachable, error, load, add, remove }
 })

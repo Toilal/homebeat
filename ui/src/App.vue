@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { mdiCog, mdiHomeVariant, mdiRadar } from '@mdi/js'
-import { onMounted, onUnmounted, watchEffect } from 'vue'
+import { computed, onMounted, onUnmounted, watchEffect } from 'vue'
 import { useDisplay, useTheme } from 'vuetify'
 
 import { follow } from './follow'
+import { retryWhile } from './retry'
 import { useDevicesStore } from './stores/devices'
 import { useStatusStore } from './stores/status'
 import { colourPhoneBar, onThemeSaved, savedTheme } from './theme'
@@ -21,13 +22,15 @@ const devices = useDevicesStore()
 const theme = useTheme()
 watchEffect(() => colourPhoneBar(String(theme.current.value.colors.surface)))
 
+const load = () => Promise.all([status.load(), devices.load()])
+retryWhile(
+  computed(() => status.unreachable || devices.unreachable),
+  load,
+)
+
 let stops: (() => void)[] = []
 onMounted(() => {
-  const stopFollowing = follow(() => {
-    status.load()
-    devices.load()
-  })
-  stops = [stopFollowing, onThemeSaved(() => theme.change(savedTheme()))]
+  stops = [follow(load), onThemeSaved(() => theme.change(savedTheme()))]
 })
 onUnmounted(() => stops.forEach((stop) => stop()))
 </script>

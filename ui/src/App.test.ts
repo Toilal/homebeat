@@ -326,3 +326,43 @@ test('a service that does not answer is told, and nothing seems to load', async 
   }
   await open('/')
 })
+
+test.each(['/api/status', '/api/devices', '/api/discovered'])(
+  'a failed load of %s is asked again until it answers, then no more',
+  async (failing) => {
+    vi.useFakeTimers()
+    try {
+      const answer = fetch
+      let broken = true
+      let calls = 0
+      vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+        calls += 1
+        if (broken && url === failing) throw new DOMException('late', 'TimeoutError')
+        return answer(url, init)
+      })
+      service.added = [plug]
+      await open('/')
+      await vi.advanceTimersByTimeAsync(4000)
+      expect(calls).toBeGreaterThan(6)
+      broken = false
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(app.find('[role=alert]').exists()).toBe(false)
+      expect(app.get('main').text()).toContain('Prise 1')
+      expect(app.get('footer').text()).toBe('Version 1')
+      calls = 0
+      await vi.advanceTimersByTimeAsync(20_000)
+      expect(calls).toBe(0)
+      broken = true
+      tellChange()
+      await vi.advanceTimersByTimeAsync(1000)
+      app.unmount()
+      calls = 0
+      await vi.advanceTimersByTimeAsync(20_000)
+      expect(calls).toBe(0)
+      broken = false
+    } finally {
+      vi.useRealTimers()
+    }
+    await open('/')
+  },
+)
