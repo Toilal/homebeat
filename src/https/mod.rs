@@ -380,6 +380,28 @@ impl Keeper<'_> {
     }
 
     async fn obtain(&mut self, replace: bool) -> Result<(), Error> {
+        let order = match self.order(replace).await? {
+            Err(error) if acme::refuses_account(&error) => {
+                eprintln!("https: Let's Encrypt refuses the account, making another");
+                self.saved.account = None;
+                self.order(replace).await??
+            }
+            order => order?,
+        };
+        let settling = self.services.settling;
+        let certificate = acme::certificate(order, self.dns, self.name, settling).await?;
+        self.status.certified(certificate.until);
+        self.saved.certificate = Some(certificate.clone());
+        self.unsaved = true;
+        self.certificates.send_replace(Some(certificate));
+        self.save().await
+    }
+
+    /// The outer error is of what comes before the order.
+    async fn order(
+        &mut self,
+        replace: bool,
+    ) -> Result<Result<instant_acme::Order, instant_acme::Error>, Error> {
         let (account, credentials) = acme::account(
             &self.client,
             &self.services.letsencrypt,
@@ -391,19 +413,7 @@ impl Keeper<'_> {
         // start, and only a few are given in a week.
         self.save().await?;
         let replaced = self.saved.certificate.as_ref().filter(|_| replace);
-        let certificate = acme::order(
-            &account,
-            self.dns,
-            self.name,
-            replaced,
-            self.services.settling,
-        )
-        .await?;
-        self.status.certified(certificate.until);
-        self.saved.certificate = Some(certificate.clone());
-        self.unsaved = true;
-        self.certificates.send_replace(Some(certificate));
-        self.save().await
+        Ok(acme::order(&account, self.name, replaced).await)
     }
 
     async fn save(&mut self) -> Result<(), Error> {
