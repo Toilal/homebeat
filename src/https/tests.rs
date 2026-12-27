@@ -50,6 +50,8 @@ struct Fake {
     acme_refuses: AtomicBool,
     /// When it suggests to renew any certificate
     suggested: AtomicI64,
+    /// Where homebeat is on the network
+    address: Mutex<Option<Ipv4Addr>>,
 }
 
 impl Fake {
@@ -71,6 +73,7 @@ impl Fake {
             dns_refuses: AtomicBool::new(false),
             acme_refuses: AtomicBool::new(false),
             suggested: AtomicI64::new(i64::from(u32::MAX)),
+            address: Mutex::new(Some(Ipv4Addr::new(192, 0, 2, 7))),
         });
         let app = Router::new().fallback(answer).with_state(fake.clone());
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -88,6 +91,10 @@ impl Fake {
             certificate: short,
             address: short,
         }
+    }
+
+    fn is_at(&self, address: Option<&str>) {
+        *self.address.lock().unwrap() = address.map(|address| address.parse().unwrap());
     }
 
     fn orders(&self) -> usize {
@@ -269,18 +276,11 @@ struct Running {
     task: JoinHandle<()>,
 }
 
-/// Addresses go from the first to the last, then stay there.
-fn run(
-    fake: &Arc<Fake>,
-    config: &config::Https,
-    file: &Path,
-    addresses: &'static [&'static str],
-) -> Running {
+fn run(fake: &Arc<Fake>, config: &config::Https, file: &Path) -> Running {
     let home = Arc::new(home());
-    let looks = AtomicUsize::new(0);
-    let address = move || {
-        let look = looks.fetch_add(1, Ordering::SeqCst);
-        Ok(addresses[look.min(addresses.len() - 1)].parse().unwrap())
+    let address = {
+        let fake = fake.clone();
+        move || (*fake.address.lock().unwrap()).ok_or(ErrorKind::NetworkUnreachable.into())
     };
     let app = web::router(home.clone());
     let task = tokio::spawn({
@@ -386,7 +386,7 @@ async fn a_certificate_is_obtained_served_then_used_again_after_a_restart() {
         let file = folder.path().join("homebeat.db-https");
         let config = config(table);
 
-        let running = run(&fake, &config, &file, &["192.0.2.7"]);
+        let running = run(&fake, &config, &file);
         let https = running
             .until("ready", |https| https.address.is_some())
             .await;
@@ -402,7 +402,7 @@ async fn a_certificate_is_obtained_served_then_used_again_after_a_restart() {
         assert_eq!(*fake.challenge.lock().unwrap(), None);
         running.stop().await;
 
-        let restarted = run(&fake, &config, &file, &["192.0.2.7"]);
+        let restarted = run(&fake, &config, &file);
         assert_eq!(restarted.serial().await, serial);
         sleep(Duration::from_millis(200)).await;
         assert_eq!(fake.orders(), 1);
@@ -469,7 +469,7 @@ async fn an_old_certificate_is_replaced_while_a_page_stays_open() {
     let config = config(DESEC);
     keep(&file, &fake.certificate(&config.name, 61));
 
-    let running = run(&fake, &config, &file, &["192.0.2.7"]);
+    let running = run(&fake, &config, &file);
     let old = running.serial().await;
     let mut page = running.get("/api/status").await;
     read_until(&mut page, "\"expires\"").await;
@@ -501,7 +501,7 @@ async fn a_certificate_is_renewed_when_letsencrypt_suggests_it() {
     let folder = tempfile::tempdir().unwrap();
     let file = folder.path().join("https");
     let config = config(DESEC);
-    let running = run(&fake, &config, &file, &["192.0.2.7"]);
+    let running = run(&fake, &config, &file);
     running
         .until("ready", |https| https.address.is_some())
         .await;
@@ -527,7 +527,7 @@ async fn an_expired_certificate_is_served_but_its_address_is_not_given() {
     let file = folder.path().join("https");
     let config = config(DESEC);
     keep(&file, &fake.certificate(&config.name, 100));
-    let running = run(&fake, &config, &file, &["192.0.2.7"]);
+    let running = run(&fake, &config, &file);
     let https = running
         .until("failed", |https| https.failures.len() == 2)
         .await;
@@ -547,12 +547,7 @@ async fn a_failure_is_told_without_the_token_then_forgotten_once_it_works() {
         let fake = Fake::start().await;
         fake.dns_refuses.store(true, Ordering::SeqCst);
         let folder = tempfile::tempdir().unwrap();
-        let running = run(
-            &fake,
-            &config(table),
-            &folder.path().join("https"),
-            &["192.0.2.7"],
-        );
+        let running = run(&fake, &config(table), &folder.path().join("https"));
         let https = running
             .until("failed", |https| https.failures.len() == 2)
             .await;
@@ -603,17 +598,38 @@ async fn a_service_that_cannot_be_reached_is_told_without_the_token() {
 async fn the_address_is_published_at_the_start_and_when_it_changes() {
     let fake = Fake::start().await;
     let folder = tempfile::tempdir().unwrap();
-    let running = run(
-        &fake,
-        &config(DUCKDNS),
-        &folder.path().join("https"),
-        &["192.0.2.7", "192.0.2.7", "192.0.2.8", "192.0.2.8"],
-    );
-    sleep(Duration::from_millis(500)).await;
-    let mut addresses = fake.changes();
-    addresses.retain(|change| change.contains("&ip="));
+    let running = run(&fake, &config(DUCKDNS), &folder.path().join("https"));
+    let published = || {
+        let mut changes = fake.changes();
+        changes.retain(|change| change.contains("&ip="));
+        changes
+    };
     let of = |address| format!("domains=home&token={TOKEN}&ip={address}");
-    assert_eq!(addresses, [of("192.0.2.7"), of("192.0.2.8")]);
+    let works = |https: &Https| https.address.is_some() && https.failures.is_empty();
+    let failed = |https: &Https| https.failures.iter().any(|f| f.step == Step::Address);
+    running.until("ready", works).await;
+    sleep(Duration::from_millis(200)).await;
+    assert_eq!(published(), [of("192.0.2.7")]);
+
+    // Off the network, then back at the same address.
+    fake.is_at(None);
+    running.until("failed", failed).await;
+    fake.is_at(Some("192.0.2.7"));
+    running.until("back", works).await;
+    assert_eq!(published(), [of("192.0.2.7")]);
+
+    fake.is_at(Some("192.0.2.8"));
+    sleep(Duration::from_millis(200)).await;
+    assert_eq!(published(), [of("192.0.2.7"), of("192.0.2.8")]);
+
+    // The service may have taken what it seems to refuse.
+    fake.dns_refuses.store(true, Ordering::SeqCst);
+    fake.is_at(Some("192.0.2.9"));
+    running.until("refused", failed).await;
+    fake.is_at(Some("192.0.2.8"));
+    fake.dns_refuses.store(false, Ordering::SeqCst);
+    running.until("published", works).await;
+    assert_eq!(published().pop(), Some(of("192.0.2.8")));
     running.stop().await;
 }
 
@@ -622,7 +638,7 @@ async fn homebeat_stops_while_a_page_is_open() {
     let fake = Fake::start().await;
     let folder = tempfile::tempdir().unwrap();
     let file = folder.path().join("https");
-    let running = run(&fake, &config(DESEC), &file, &["192.0.2.7"]);
+    let running = run(&fake, &config(DESEC), &file);
     let mut page = running.get("/api/events").await;
     read_until(&mut page, "text/event-stream").await;
     running.stop().await;
@@ -634,7 +650,7 @@ async fn a_port_already_taken_is_told_until_it_is_free() {
     let folder = tempfile::tempdir().unwrap();
     let config = config(DESEC);
     let taken = std::net::TcpListener::bind(config.listen).unwrap();
-    let running = run(&fake, &config, &folder.path().join("https"), &["192.0.2.7"]);
+    let running = run(&fake, &config, &folder.path().join("https"));
     let failed = |https: &Https| https.failures.iter().any(|f| f.step == Step::Listen);
     running.until("told", failed).await;
     drop(taken);
