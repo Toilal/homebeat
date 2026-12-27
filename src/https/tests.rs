@@ -509,6 +509,8 @@ async fn an_old_certificate_is_replaced_while_a_page_stays_open() {
     let old = running.serial().await;
     let mut page = running.get("/api/status").await;
     read_until(&mut page, "\"expires\"").await;
+    let failed = |https: &Https| https.failures.iter().any(|f| f.step == Step::Certificate);
+    running.until("refused", failed).await;
 
     fake.dns_refuses.store(false, Ordering::SeqCst);
     let renewed = running
