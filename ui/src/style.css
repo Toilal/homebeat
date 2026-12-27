@@ -9,10 +9,38 @@ body {
   padding: 1rem;
 }
 
-header a {
+header,
+nav {
+  display: flex;
+  gap: 1rem;
+}
+
+header > a {
   color: inherit;
   font-weight: bold;
   text-decoration: none;
+}
+
+section ul {
+  padding: 0;
+  list-style: none;
+}
+
+section li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.5rem 0;
+  border-top: 1px solid color-mix(in srgb, currentColor 20%, transparent);
+}
+
+section li small {
+  display: block;
+}
+
+.unseen strong {
+  opacity: 0.6;
 }
 
 footer {

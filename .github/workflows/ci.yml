@@ -48,6 +48,7 @@ jobs:
           name: ui
           path: ui/dist
       - run: rustup show active-toolchain || rustup toolchain install
+      - uses: astral-sh/setup-uv@v10.4.2
       - run: cargo pi --locked
       - uses: actions/upload-artifact@v7
         with:

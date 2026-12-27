@@ -1,0 +1,339 @@
+use std::{
+    collections::BTreeMap,
+    sync::{Mutex, MutexGuard},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use serde::Serialize;
+use tokio::sync::watch;
+use utoipa::ToSchema;
+
+use crate::{
+    device::{Device, Found},
+    store::Store,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Discovery {
+    /// Just started: devices may still be missing
+    Searching,
+    Running,
+    /// Nothing can be found, for want of a network or of the mDNS port
+    Failed,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum AddError {
+    NotDiscovered,
+    AlreadyAdded,
+    Store(String),
+}
+
+/// The devices added to the home and those found on the network.
+pub struct Home {
+    inner: Mutex<Inner>,
+    /// Counts the changes; none once homebeat stops.
+    changes: watch::Sender<Option<u64>>,
+}
+
+struct Inner {
+    store: Store,
+    added: BTreeMap<String, Device>,
+    found: BTreeMap<String, Found>,
+    discovery: Discovery,
+}
+
+impl Home {
+    pub fn new(store: Store) -> Result<Self, String> {
+        let added = store.devices().map_err(|error| error.to_string())?;
+        Ok(Self {
+            inner: Mutex::new(Inner {
+                store,
+                added: by_id(added, |device| &device.id),
+                found: BTreeMap::new(),
+                discovery: Discovery::Searching,
+            }),
+            changes: watch::Sender::new(Some(0)),
+        })
+    }
+
+    pub fn devices(&self) -> Vec<Device> {
+        let now = now();
+        let mut devices: Vec<_> = self.lock().added.values().cloned().collect();
+        for device in devices.iter_mut().filter(|device| device.seen) {
+            device.last_seen = now;
+        }
+        devices
+    }
+
+    pub fn discovered(&self) -> Vec<Device> {
+        let now = now();
+        let inner = self.lock();
+        inner
+            .found
+            .values()
+            .filter(|found| !inner.added.contains_key(&found.id))
+            .map(|found| Device::seen(found, now))
+            .collect()
+    }
+
+    pub fn discovery(&self) -> Discovery {
+        self.lock().discovery
+    }
+
+    pub fn add(&self, id: &str) -> Result<Device, AddError> {
+        let mut inner = self.lock();
+        if inner.added.contains_key(id) {
+            return Err(AddError::AlreadyAdded);
+        }
+        let found = inner.found.get(id).ok_or(AddError::NotDiscovered)?;
+        let device = Device::seen(found, now());
+        inner
+            .store
+            .save([&device])
+            .map_err(|error| AddError::Store(error.to_string()))?;
+        inner.added.insert(device.id.clone(), device.clone());
+        self.changed();
+        Ok(device)
+    }
+
+    /// Tells whether the device was there.
+    pub fn remove(&self, id: &str) -> Result<bool, String> {
+        let mut inner = self.lock();
+        if !inner.added.contains_key(id) {
+            return Ok(false);
+        }
+        inner.store.remove(id).map_err(|error| error.to_string())?;
+        inner.added.remove(id);
+        self.changed();
+        Ok(true)
+    }
+
+    /// Takes in everything that announces itself now.
+    pub fn update(&self, found: Vec<Found>) {
+        let found = by_id(found, |found| &found.id);
+        let mut inner = self.lock();
+        if inner.found == found {
+            return;
+        }
+        let now = now();
+        let mut changed = Vec::new();
+        for device in inner.added.values_mut() {
+            let mut updated = device.clone();
+            match found.get(&device.id) {
+                Some(found) if found.kind == device.kind => {
+                    updated = Device::seen(found, device.last_seen);
+                }
+                // The machine answers, but without the service it was added for.
+                Some(found) => {
+                    updated.seen = true;
+                    updated.address.clone_from(&found.address);
+                }
+                None if device.seen => {
+                    updated.seen = false;
+                    updated.last_seen = now;
+                }
+                None => {}
+            }
+            // Coming back is not worth a write.
+            let written = Device {
+                seen: device.seen,
+                ..updated.clone()
+            };
+            if written != *device {
+                changed.push(updated.clone());
+            }
+            *device = updated;
+        }
+        if !changed.is_empty() {
+            inner.save(&changed);
+        }
+        inner.found = found;
+        self.changed();
+    }
+
+    pub fn set_discovery(&self, discovery: Discovery) {
+        let mut inner = self.lock();
+        if inner.discovery != discovery {
+            inner.discovery = discovery;
+            self.changed();
+        }
+    }
+
+    pub fn subscribe(&self) -> watch::Receiver<Option<u64>> {
+        self.changes.subscribe()
+    }
+
+    /// Ends the subscriptions, which would keep the server from stopping.
+    pub fn close(&self) {
+        self.changes.send_replace(None);
+    }
+
+    /// Writes when the devices still there were last seen.
+    pub fn save_seen(&self) {
+        let seen: Vec<_> = self.devices().into_iter().filter(|d| d.seen).collect();
+        self.lock().save(&seen);
+    }
+
+    fn changed(&self) {
+        self.changes.send_modify(|count| {
+            if let Some(count) = count {
+                *count += 1;
+            }
+        });
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap()
+    }
+}
+
+impl Inner {
+    fn save(&mut self, devices: &[Device]) {
+        if let Err(error) = self.store.save(devices) {
+            eprintln!("cannot save the devices: {error}");
+        }
+    }
+}
+
+fn by_id<T>(items: Vec<T>, id: impl Fn(&T) -> &String) -> BTreeMap<String, T> {
+    items
+        .into_iter()
+        .map(|item| (id(&item).clone(), item))
+        .collect()
+}
+
+fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |time| time.as_secs().cast_signed())
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+    use crate::device::{Category, Kind};
+
+    pub fn plug(address: &str) -> Found {
+        Found {
+            id: "shellyplugmg3-1".to_owned(),
+            category: Category::Plug,
+            kind: Kind::ShellyPlug,
+            name: "shellyplugmg3-1".to_owned(),
+            model: Some("PlugMG3".to_owned()),
+            address: Some(address.to_owned()),
+            port: Some(80),
+        }
+    }
+
+    pub fn home() -> Home {
+        Home::new(Store::in_memory()).unwrap()
+    }
+
+    fn stored(home: &Home) -> Vec<Device> {
+        home.lock().store.devices().unwrap()
+    }
+
+    /// The same home after a restart.
+    fn restarted(home: Home) -> Home {
+        Home::new(home.inner.into_inner().unwrap().store).unwrap()
+    }
+
+    #[test]
+    fn an_added_device_leaves_the_discovered_ones_until_it_is_removed() {
+        let home = home();
+        home.update(vec![plug("192.0.2.1")]);
+        assert_eq!(home.discovered().len(), 1);
+
+        home.add("shellyplugmg3-1").unwrap();
+        assert_eq!((home.discovered().len(), home.devices().len()), (0, 1));
+
+        assert_eq!(home.remove("shellyplugmg3-1"), Ok(true));
+        assert_eq!((home.discovered().len(), home.devices().len()), (1, 0));
+        assert_eq!(home.remove("shellyplugmg3-1"), Ok(false));
+    }
+
+    #[test]
+    fn only_a_discovered_device_is_added_and_once() {
+        let home = home();
+        assert_eq!(home.add("shellyplugmg3-1"), Err(AddError::NotDiscovered));
+        home.update(vec![plug("192.0.2.1")]);
+        home.add("shellyplugmg3-1").unwrap();
+        assert_eq!(home.add("shellyplugmg3-1"), Err(AddError::AlreadyAdded));
+    }
+
+    #[test]
+    fn a_device_that_is_off_survives_a_restart() {
+        let home = home();
+        home.update(vec![plug("192.0.2.1")]);
+        home.add("shellyplugmg3-1").unwrap();
+        home.update(vec![]);
+        let before = home.devices();
+        assert!(!before[0].seen);
+        assert!(before[0].last_seen > 0);
+        assert_eq!(restarted(home).devices(), before);
+    }
+
+    #[test]
+    fn a_device_that_comes_back_elsewhere_is_listed_once_with_its_new_address() {
+        let home = home();
+        home.update(vec![plug("192.0.2.1")]);
+        home.add("shellyplugmg3-1").unwrap();
+        home.update(vec![]);
+        home.update(vec![plug("192.0.2.9")]);
+        let devices = home.devices();
+        assert_eq!(devices.len(), 1);
+        assert!(devices[0].seen);
+        assert_eq!(devices[0].address.as_deref(), Some("192.0.2.9"));
+        assert_eq!(stored(&home)[0].address.as_deref(), Some("192.0.2.9"));
+        assert_eq!(home.discovered(), []);
+    }
+
+    #[test]
+    fn a_machine_that_stops_the_service_it_was_added_for_stays_what_it_is() {
+        let home = home();
+        let kodi = Found {
+            kind: Kind::Kodi,
+            category: Category::Other,
+            ..plug("192.0.2.1")
+        };
+        home.update(vec![kodi.clone()]);
+        home.add(&kodi.id).unwrap();
+        home.update(vec![Found {
+            kind: Kind::FileServer,
+            name: "share".to_owned(),
+            address: Some("192.0.2.9".to_owned()),
+            ..kodi.clone()
+        }]);
+        let device = &home.devices()[0];
+        assert_eq!((device.kind, &device.name), (Kind::Kodi, &kodi.name));
+        assert_eq!(device.address.as_deref(), Some("192.0.2.9"));
+    }
+
+    #[test]
+    fn stopping_writes_when_a_device_was_last_seen() {
+        let home = home();
+        home.update(vec![plug("192.0.2.1")]);
+        home.add("shellyplugmg3-1").unwrap();
+        let old = Device {
+            last_seen: 1,
+            ..stored(&home).remove(0)
+        };
+        home.lock().save(&[old]);
+        home.save_seen();
+        assert!(stored(&home)[0].last_seen > 1);
+    }
+
+    #[test]
+    fn a_change_is_told_and_nothing_else() {
+        let home = home();
+        let mut changes = home.subscribe();
+        home.update(vec![plug("192.0.2.1")]);
+        assert!(changes.has_changed().unwrap());
+        changes.borrow_and_update();
+        home.update(vec![plug("192.0.2.1")]);
+        home.set_discovery(Discovery::Searching);
+        assert!(!changes.has_changed().unwrap());
+    }
+}

@@ -4,8 +4,8 @@
 (ARMv7, 1 GB of RAM). See `README.md`.
 
 - **Local only**: devices are reached over the local network, never through a cloud.
-- **Light**: few dependencies, each justified. Prefer pure Rust crates: one that builds C
-  code breaks `cargo pi`, which has no ARM C compiler.
+- **Light**: few dependencies, each justified. Prefer pure Rust crates: C is compiled for
+  the Pi by `zig`, through `tools/arm-cc`, for SQLite only.
 - **Secrets** live in `homebeat.toml`, ignored by git. `homebeat.example.toml` documents
   every key, with no real value.
 - **Never cut the power of a running machine**: the NAS shuts itself down first.
@@ -15,6 +15,8 @@
   `cargo x generate`, which rewrites `ui/openapi.json`; never edit it by hand.
   The UI calls the API through the client orval generates from it, never `fetch`:
   `ui/src/api/request.ts` throws on any status but 2xx.
+- **Devices** are found over mDNS (`src/discovery.rs`), never by a fixed address, and those
+  added are kept in SQLite (`src/store.rs`): write rarely, the Pi runs on an SD card.
 - **Development tools**: `cargo x`, in `xtask/`, which has no dependency.
 - Before committing: `cargo x check`, then `cargo x build`.
 - Commit messages follow Conventional Commits.
