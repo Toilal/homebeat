@@ -52,6 +52,8 @@ struct Fake {
     suggested: AtomicI64,
     /// Where homebeat is on the network
     address: Mutex<Option<Ipv4Addr>>,
+    /// A folder made while it gives a certificate, where homebeat has to write a file
+    in_the_way: Mutex<Option<PathBuf>>,
 }
 
 impl Fake {
@@ -74,6 +76,7 @@ impl Fake {
             acme_refuses: AtomicBool::new(false),
             suggested: AtomicI64::new(i64::from(u32::MAX)),
             address: Mutex::new(Some(Ipv4Addr::new(192, 0, 2, 7))),
+            in_the_way: Mutex::default(),
         });
         let app = Router::new().fallback(answer).with_state(fake.clone());
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -166,6 +169,9 @@ impl Fake {
                 (StatusCode::OK, challenge)
             }
             "/finalize" => {
+                if let Some(folder) = &*self.in_the_way.lock().unwrap() {
+                    std::fs::create_dir(folder).unwrap();
+                }
                 let csr = payload["csr"].as_str().unwrap();
                 let csr = BASE64_URL_SAFE_NO_PAD.decode(csr).unwrap();
                 let csr = CertificateSigningRequestParams::from_der(&csr.into()).unwrap();
@@ -516,6 +522,50 @@ async fn a_certificate_is_renewed_when_letsencrypt_suggests_it() {
         sleep(Duration::from_millis(5)).await;
     }
     assert!(fake.order.lock().unwrap()["replaces"].is_string());
+    running.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_certificate_that_could_not_be_written_is_written_later() {
+    let fake = Fake::start().await;
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("https");
+    let in_the_way = folder.path().join("https.new");
+    *fake.in_the_way.lock().unwrap() = Some(in_the_way.clone());
+    let config = config(DESEC);
+    let running = run(&fake, &config, &file);
+    let https = running
+        .until("failed", |https| !https.failures.is_empty())
+        .await;
+    assert!(https.address.is_some());
+    assert!(https.failures[0].message.contains("cannot write"));
+
+    std::fs::remove_dir(in_the_way).unwrap();
+    running
+        .until("written", |https| https.failures.is_empty())
+        .await;
+    assert!(Saved::load(&file, &config).certificate.is_some());
+    assert_eq!(fake.orders(), 1);
+    running.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_renewal_that_failed_is_forgotten_once_none_is_due() {
+    let fake = Fake::start().await;
+    let folder = tempfile::tempdir().unwrap();
+    let running = run(&fake, &config(DESEC), &folder.path().join("https"));
+    running
+        .until("ready", |https| https.address.is_some())
+        .await;
+    fake.acme_refuses.store(true, Ordering::SeqCst);
+    fake.suggested.store(now() - 60, Ordering::SeqCst);
+    running
+        .until("failed", |https| !https.failures.is_empty())
+        .await;
+    fake.suggested.store(now() + DAY, Ordering::SeqCst);
+    running
+        .until("forgotten", |https| https.failures.is_empty())
+        .await;
     running.stop().await;
 }
 
