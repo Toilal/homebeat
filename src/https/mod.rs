@@ -274,7 +274,11 @@ async fn follow_address(
     loop {
         let found = address();
         let wait = match found {
-            Ok(address) if published == Some(address) => services.address,
+            Ok(address) if published == Some(address) => {
+                failures = 0;
+                status.succeeded(Step::Address);
+                services.address
+            }
             Ok(address) => match dns.publish_address(address).await {
                 Ok(()) => {
                     published = Some(address);
@@ -283,6 +287,8 @@ async fn follow_address(
                     services.address
                 }
                 Err(error) => {
+                    // The service may have taken it, and not have been able to say so.
+                    published = None;
                     failures += 1;
                     let wait = services.retry(failures, &error);
                     status.failed(Step::Address, &error, wait);
