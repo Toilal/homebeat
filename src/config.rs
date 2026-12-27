@@ -74,7 +74,7 @@ impl TryFrom<HttpsTable> for Https {
     fn try_from(table: HttpsTable) -> Result<Self, String> {
         let name = table.name.to_ascii_lowercase();
         if !is_domain(&name) {
-            return Err(format!("https.name: `{name}` is not a domain name"));
+            return Err("https.name: it is not a domain name".to_owned());
         }
         let service = match table.dns.as_str() {
             "desec" => {
@@ -88,7 +88,7 @@ impl TryFrom<HttpsTable> for Https {
                 };
                 let subname = subname
                     .filter(|_| is_domain(&zone))
-                    .ok_or_else(|| format!("https.zone: `{name}` is not in `{zone}`"))?
+                    .ok_or("https.zone: the name is not in it")?
                     .to_owned();
                 DnsService::Desec { zone, subname }
             }
@@ -103,11 +103,7 @@ impl TryFrom<HttpsTable> for Https {
                     .to_owned();
                 DnsService::Duckdns { domain }
             }
-            other => {
-                return Err(format!(
-                    "https.dns: `{other}` is not one of `desec`, `duckdns`"
-                ));
-            }
+            _ => return Err("https.dns: it is neither `desec` nor `duckdns`".to_owned()),
         };
         let in_token = |c: char| c.is_ascii_alphanumeric() || "-_.~".contains(c);
         if table.token.is_empty() || !table.token.chars().all(in_token) {
@@ -155,7 +151,15 @@ impl Config {
         toml::from_str(text).map_err(|error| {
             let before = error.span().and_then(|span| text.get(..span.start));
             let line = before.map_or(1, |before| before.matches('\n').count() + 1);
-            format!("line {line}: {}", error.message())
+            let message = error.message();
+            let wrong = ["invalid type: ", "invalid value: "];
+            let message = match message.rsplit_once(", expected ") {
+                Some((found, expected)) if wrong.iter().any(|kind| found.starts_with(kind)) => {
+                    &format!("expected {expected}")
+                }
+                _ => message,
+            };
+            format!("line {line}: {message}")
         })
     }
 
@@ -320,10 +324,32 @@ mod tests {
     fn the_token_does_not_show() {
         let table = "name = 'home.example.org'\ndns = 'desec'\ntoken = 's3cret'";
         assert!(!format!("{:?}", https(table).unwrap()).contains("s3cret"));
-        for wrong in ["tokn = 's3cret'", "token = ['s3cret']", "token = 's3cret"] {
+        for wrong in [
+            "tokn = 's3cret'",
+            "token = ['s3cret']",
+            "token = 's3cret",
+            "token = s3cret",
+            "token = 's3cret/'",
+            "token = 't'\nstaging = 's3cret'",
+            "token = 't'\nstaging = 's3cret, expected '",
+            "token = 't'\nlisten = 's3cret'",
+            "token = 't'\nzone = 's3cret'",
+        ] {
             let error = https(&table.replace("token = 's3cret'", wrong)).unwrap_err();
             assert!(!error.contains("s3cret"), "{error}");
             assert!(error.contains("line"), "{error}");
         }
+        for (right, wrong) in [
+            ("home.example.org", "s3cret"),
+            ("desec", "s3cret"),
+            ("'s3cret'", "123456"),
+        ] {
+            let error = https(&table.replace(right, wrong)).unwrap_err();
+            assert!(!error.contains(wrong), "{error}");
+        }
+        let error = Config::parse("https = 's3cret'").unwrap_err();
+        assert!(!error.contains("s3cret"), "{error}");
+        let error = https(&table.replace("'s3cret'", "123456")).unwrap_err();
+        assert_eq!(error, "line 4: expected a string");
     }
 }
