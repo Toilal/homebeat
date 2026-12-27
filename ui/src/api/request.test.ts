@@ -2,7 +2,11 @@ import { afterEach, expect, test, vi } from 'vitest'
 
 import { request } from './request'
 
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+  vi.useRealTimers()
+})
 
 function answer(body: string | null, status: number) {
   vi.stubGlobal('fetch', async () => new Response(body, { status }))
@@ -23,17 +27,35 @@ test.each([404, 500])('throws on a %i', async (status) => {
   await expect(request('/api/x')).rejects.toMatchObject({ status, body: 'broken' })
 })
 
-test('gives up on a service that never answers', async () => {
-  const never = (_url: string, { signal }: RequestInit) =>
-    new Promise((_resolve, reject) =>
-      signal!.addEventListener('abort', () => reject(signal!.reason)),
-    )
-  vi.stubGlobal('fetch', never)
-  const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => {
+/** A service that takes `delay` ms, or until the request is given up. */
+function slowAnswer(delay: number) {
+  vi.useFakeTimers()
+  vi.spyOn(AbortSignal, 'timeout').mockImplementation((patience) => {
     const stop = new AbortController()
-    queueMicrotask(() => stop.abort('late'))
+    setTimeout(() => stop.abort(new DOMException('late', 'TimeoutError')), patience)
     return stop.signal
   })
-  await expect(request('/api/x')).rejects.toBe('late')
-  timeout.mockRestore()
+  vi.stubGlobal('fetch', (_url: string, { signal }: RequestInit) =>
+    new Promise((resolve, reject) => {
+      setTimeout(() => resolve(new Response('1')), delay)
+      signal?.addEventListener('abort', () => reject(signal.reason))
+    }),
+  )
+}
+
+test.each([
+  [undefined, 4000, 'answered'],
+  ['GET', 4000, 'answered'],
+  [undefined, 60_000, 'TimeoutError'],
+  ['GET', 60_000, 'TimeoutError'],
+  ['POST', 60_000, 'answered'],
+  ['DELETE', 60_000, 'answered'],
+])('%s, when the service takes %i ms: %s', async (method, delay, outcome) => {
+  slowAnswer(delay)
+  const result = request('/api/x', { method }).then(
+    () => 'answered',
+    (error: Error) => error.name,
+  )
+  await vi.advanceTimersByTimeAsync(60_000)
+  expect(await result).toBe(outcome)
 })
