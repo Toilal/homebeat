@@ -174,6 +174,7 @@ async fn run_with(
         name: &config.name,
         file,
         saved,
+        unsaved: false,
         certificates,
         status: &status,
     };
@@ -313,6 +314,8 @@ struct Keeper<'a> {
     name: &'a str,
     file: PathBuf,
     saved: Saved,
+    /// Whether `file` lacks the certificate of `saved`.
+    unsaved: bool,
     certificates: watch::Sender<Option<Certificate>>,
     status: &'a Status,
 }
@@ -325,26 +328,33 @@ impl Keeper<'_> {
         }
         let mut failures = 0;
         loop {
-            let wait = if self.is_due().await {
-                // An order that failed late may have used the right to replace.
-                match self.renew(failures == 0).await {
-                    Ok(()) => {
-                        failures = 0;
-                        self.status.succeeded(Step::Certificate);
-                        self.services.certificate
-                    }
-                    Err(error) => {
-                        failures += 1;
-                        let wait = self.services.retry(failures, &error);
-                        self.status.failed(Step::Certificate, &error, wait);
-                        wait
-                    }
+            // An order that failed late may have used the right to replace.
+            let wait = match self.keep(failures == 0).await {
+                Ok(()) => {
+                    failures = 0;
+                    self.status.succeeded(Step::Certificate);
+                    self.services.certificate
                 }
-            } else {
-                self.services.certificate
+                Err(error) => {
+                    failures += 1;
+                    let wait = self.services.retry(failures, &error);
+                    self.status.failed(Step::Certificate, &error, wait);
+                    wait
+                }
             };
             sleep(wait).await;
         }
+    }
+
+    /// Does what is left to do, if anything.
+    async fn keep(&mut self, replace: bool) -> Result<(), Error> {
+        if self.unsaved {
+            self.save().await?;
+        }
+        if self.is_due().await {
+            self.renew(replace).await?;
+        }
+        Ok(())
     }
 
     async fn is_due(&self) -> bool {
@@ -391,17 +401,22 @@ impl Keeper<'_> {
         .await?;
         self.status.certified(certificate.until);
         self.saved.certificate = Some(certificate.clone());
+        self.unsaved = true;
         self.certificates.send_replace(Some(certificate));
         self.save().await
     }
 
-    async fn save(&self) -> Result<(), Error> {
+    async fn save(&mut self) -> Result<(), Error> {
         let (saved, file) = (self.saved.clone(), self.file.clone());
         tokio::task::spawn_blocking(move || saved.save(&file))
             .await
             .map_err(io::Error::from)
             .flatten()
-            .map_err(|error| Error::new(format!("cannot write {}: {error}", self.file.display())))
+            .map_err(|error| {
+                Error::new(format!("cannot write {}: {error}", self.file.display()))
+            })?;
+        self.unsaved = false;
+        Ok(())
     }
 }
 
