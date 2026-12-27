@@ -10,7 +10,7 @@ const emit = defineEmits<{ remove: [] }>()
     </template>
     <template #default="{ isActive }">
       <v-card>
-        <v-card-title class="title">Retirer {{ name }} ?</v-card-title>
+        <v-card-title class="any-wrap">Retirer {{ name }} ?</v-card-title>
         <v-card-actions>
           <v-btn @click="isActive.value = false">Annuler</v-btn>
           <v-btn
@@ -29,10 +29,3 @@ const emit = defineEmits<{ remove: [] }>()
     </template>
   </v-dialog>
 </template>
-
-<style scoped>
-.title {
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
-</style>

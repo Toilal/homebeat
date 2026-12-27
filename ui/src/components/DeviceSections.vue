@@ -14,39 +14,37 @@ const shown = computed(() => sections(props.devices))
   <section v-for="section in shown" :key="section.category" class="mb-6">
     <h2 class="text-title-medium mb-2">{{ section.title }}</h2>
     <v-card border flat>
-      <v-list tag="ul" role="list" lines="two" class="ma-0">
-        <v-list-item
+      <ul>
+        <li
           v-for="device in section.devices"
           :key="device.id"
-          tag="li"
-          role="listitem"
+          class="d-flex align-center ga-4 px-4 py-3"
           :class="{ unseen: !device.seen }"
         >
-          <template #prepend>
-            <v-avatar :color="device.seen ? 'primary' : undefined" variant="tonal">
-              <v-icon :icon="ICONS[device.kind]" />
-            </v-avatar>
-          </template>
-          <v-list-item-title class="name">{{ device.name }}</v-list-item-title>
-          <v-list-item-subtitle>
-            {{ [device.model, device.address].filter(Boolean).join(' · ') }}
-          </v-list-item-subtitle>
-          <v-list-item-subtitle v-if="!device.seen">
-            Vu pour la dernière fois le {{ lastSeen(device) }}
-          </v-list-item-subtitle>
-          <template #append>
-            <div class="ms-2"><slot :device="device" /></div>
-          </template>
-        </v-list-item>
-      </v-list>
+          <v-avatar :color="device.seen ? 'primary' : undefined" variant="tonal">
+            <v-icon :icon="ICONS[device.kind]" />
+          </v-avatar>
+          <div class="any-wrap flex-grow-1">
+            <div class="name">{{ device.name }}</div>
+            <div class="text-body-medium text-medium-emphasis">
+              {{ [device.model, device.address].filter(Boolean).join(' · ') }}
+            </div>
+            <div v-if="!device.seen" class="text-body-medium text-medium-emphasis">
+              Vu pour la dernière fois le {{ lastSeen(device) }}
+            </div>
+          </div>
+          <slot :device="device" />
+        </li>
+      </ul>
     </v-card>
   </section>
 </template>
 
 <style scoped>
-.name {
-  white-space: normal;
-  overflow-wrap: anywhere;
+ul {
+  margin: 0;
+  padding: 8px 0;
+  list-style: none;
 }
 
 .unseen :is(.name, .v-avatar) {
