@@ -54,7 +54,7 @@ onUnmounted(() => stop())
     </v-bottom-navigation>
     <v-main>
       <v-container max-width="800">
-        <v-alert v-if="devices.error" type="error" variant="tonal" class="mb-4">
+        <v-alert v-if="devices.error" type="error" variant="tonal" class="any-wrap mb-4">
           {{ devices.error }}
         </v-alert>
         <RouterView />
