@@ -6,6 +6,7 @@ import {
   mdiPowerSocketFr,
 } from '@mdi/js'
 
+import { dateTime } from './dates'
 import type { Category, Device, Kind } from './api/generated'
 
 export const SECTIONS: { category: Category; title: string }[] = [
@@ -33,6 +34,5 @@ export function sections(devices: Device[]) {
 }
 
 export function lastSeen(device: Device) {
-  const date = new Date(device.last_seen * 1000)
-  return date.toLocaleString('fr-FR', { dateStyle: 'medium', timeStyle: 'short' })
+  return dateTime(device.last_seen)
 }

@@ -1,0 +1,485 @@
+//! An `https` address on the local network, with a certificate from Let's Encrypt.
+
+mod acme;
+mod certificate;
+mod dns;
+#[cfg(test)]
+mod tests;
+
+use std::{
+    fmt,
+    io::{self, ErrorKind},
+    net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket},
+    path::PathBuf,
+    sync::Arc,
+    time::Duration,
+};
+
+use axum::{Router, body::Bytes};
+use axum_server::{Handle, tls_rustls::RustlsConfig};
+use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
+use hyper_util::{
+    client::legacy::{Client as HyperClient, connect::HttpConnector},
+    rt::TokioExecutor,
+};
+use instant_acme::{BodyWrapper, LetsEncrypt};
+use serde::Serialize;
+use tokio::{
+    net::TcpListener,
+    sync::watch,
+    time::{sleep, timeout},
+};
+use utoipa::ToSchema;
+
+pub use self::certificate::file;
+use self::{
+    certificate::{Certificate, Saved},
+    dns::Dns,
+};
+use crate::{
+    config,
+    home::{Home, now},
+};
+
+type Client = HyperClient<HttpsConnector<HttpConnector>, BodyWrapper<Bytes>>;
+
+const MINUTE: Duration = Duration::from_secs(60);
+/// How long the pages have to end when homebeat stops.
+const CLOSING: Duration = Duration::from_secs(5);
+
+/// The `https` address and what keeps it from working
+#[derive(Clone, Debug, PartialEq, Serialize, ToSchema)]
+pub struct Https {
+    /// The address to open, once it has a valid certificate
+    pub address: Option<String>,
+    /// When the certificate ends, in seconds since 1970
+    pub expires: Option<i64>,
+    pub failures: Vec<Failure>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, ToSchema)]
+pub struct Failure {
+    pub step: Step,
+    pub message: String,
+    /// When homebeat tries again, in seconds since 1970
+    pub retry: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Step {
+    /// Making the name lead to this machine
+    Address,
+    Certificate,
+    /// Listening on the port
+    Listen,
+}
+
+#[derive(Debug)]
+struct Error {
+    message: String,
+    /// How long the service asks to wait
+    retry_after: Option<Duration>,
+}
+
+impl Error {
+    fn new(message: impl fmt::Display) -> Self {
+        Self {
+            message: message.to_string(),
+            retry_after: None,
+        }
+    }
+}
+
+/// Where the services are, and how long to wait between the calls.
+#[derive(Clone)]
+struct Services {
+    letsencrypt: String,
+    desec: String,
+    duckdns: String,
+    /// From the challenge being published to every name server having it.
+    settling: Duration,
+    /// Between two attempts; the last one goes on.
+    retries: [Duration; 4],
+    /// Between two looks at the certificate.
+    certificate: Duration,
+    /// Between two looks at the address of this machine.
+    address: Duration,
+}
+
+impl Services {
+    fn new(config: &config::Https) -> Self {
+        let letsencrypt = if config.staging {
+            LetsEncrypt::Staging
+        } else {
+            LetsEncrypt::Production
+        };
+        Self {
+            letsencrypt: letsencrypt.url().to_owned(),
+            desec: "https://desec.io".to_owned(),
+            duckdns: "https://www.duckdns.org".to_owned(),
+            settling: match config.service {
+                // Its second name server is minutes behind the first.
+                config::DnsService::Desec { .. } => 5 * MINUTE,
+                config::DnsService::Duckdns { .. } => MINUTE,
+            },
+            retries: [MINUTE, 10 * MINUTE, 100 * MINUTE, 24 * 60 * MINUTE],
+            certificate: 12 * 60 * MINUTE,
+            address: 5 * MINUTE,
+        }
+    }
+
+    /// How long to wait after that many failures in a row.
+    fn retry(&self, failures: usize, error: &Error) -> Duration {
+        let index = failures.clamp(1, self.retries.len()) - 1;
+        self.retries[index].max(error.retry_after.unwrap_or_default())
+    }
+}
+
+/// Runs until the home closes. A failure is told, and stops nothing.
+pub async fn run(config: config::Https, file: PathBuf, home: Arc<Home>, app: Router) {
+    let services = Services::new(&config);
+    run_with(services, local_address, config, file, home, app).await;
+}
+
+async fn run_with(
+    services: Services,
+    address: impl Fn() -> io::Result<Ipv4Addr>,
+    config: config::Https,
+    file: PathBuf,
+    home: Arc<Home>,
+    app: Router,
+) {
+    let status = Status {
+        home: home.clone(),
+        address: address_of(&config),
+    };
+    status.update(|_| {});
+    let client = match client() {
+        Ok(client) => client,
+        Err(error) => {
+            let error = Error::new(format!("no certificate authority to trust: {error}"));
+            // Only a restart reads them again.
+            status.failed(Step::Certificate, &error, 24 * 60 * MINUTE);
+            return;
+        }
+    };
+    let dns = Dns::new(&config, &services, client.clone());
+    let saved = Saved::load(&file, &config);
+    let (certificates, received) = watch::channel(saved.certificate.clone());
+    let keeper = Keeper {
+        services: &services,
+        client,
+        dns: &dns,
+        name: &config.name,
+        file,
+        saved,
+        certificates,
+        status: &status,
+    };
+    tokio::select! {
+        () = async { tokio::join!(follow_address(&services, address, &dns, &status), keeper.run()); } => {}
+        () = serve(&services, config.listen, received, app, &status) => {}
+    }
+}
+
+fn address_of(config: &config::Https) -> String {
+    match config.listen.port() {
+        443 => format!("https://{}", config.name),
+        port => format!("https://{}:{port}", config.name),
+    }
+}
+
+fn client() -> io::Result<Client> {
+    let connector = HttpsConnectorBuilder::new()
+        .with_provider_and_platform_verifier(provider())?
+        .https_or_http()
+        .enable_all_versions()
+        .build();
+    Ok(HyperClient::builder(TokioExecutor::new()).build(connector))
+}
+
+#[expect(
+    deprecated,
+    reason = "it has no post-quantum algorithms, but aws-lc is heavier"
+)]
+fn provider() -> rustls::crypto::CryptoProvider {
+    rustls::crypto::ring::default_provider()
+}
+
+/// The address of the interface that leads out of the network. Nothing is sent.
+fn local_address() -> io::Result<Ipv4Addr> {
+    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
+    socket.connect((Ipv4Addr::new(192, 0, 2, 1), 9))?;
+    match socket.local_addr()?.ip() {
+        IpAddr::V4(address) => Ok(address),
+        IpAddr::V6(_) => Err(ErrorKind::AddrNotAvailable.into()),
+    }
+}
+
+/// What the settings page shows.
+struct Status {
+    home: Arc<Home>,
+    address: String,
+}
+
+impl Status {
+    fn update(&self, change: impl FnOnce(&mut Https)) {
+        let mut https = self.home.https().unwrap_or(Https {
+            address: None,
+            expires: None,
+            failures: Vec::new(),
+        });
+        change(&mut https);
+        self.home.set_https(https);
+    }
+
+    fn certified(&self, until: i64) {
+        self.update(|https| {
+            https.address = Some(self.address.clone());
+            https.expires = Some(until);
+        });
+    }
+
+    fn failed(&self, step: Step, error: &Error, retry: Duration) {
+        eprintln!(
+            "https: {step:?}: {}, trying again in {} min",
+            error.message,
+            retry.as_secs().div_ceil(60)
+        );
+        self.update(|https| {
+            https.failures.retain(|failure| failure.step != step);
+            https.failures.push(Failure {
+                step,
+                message: error.message.clone(),
+                retry: now() + retry.as_secs().cast_signed(),
+            });
+        });
+    }
+
+    fn succeeded(&self, step: Step) {
+        self.update(|https| https.failures.retain(|failure| failure.step != step));
+    }
+}
+
+/// Makes the name lead to this machine, wherever it is on the network.
+async fn follow_address(
+    services: &Services,
+    address: impl Fn() -> io::Result<Ipv4Addr>,
+    dns: &Dns,
+    status: &Status,
+) {
+    let mut published = None;
+    let mut failures = 0;
+    loop {
+        let found = address();
+        let wait = match found {
+            Ok(address) if published == Some(address) => services.address,
+            Ok(address) => match dns.publish_address(address).await {
+                Ok(()) => {
+                    published = Some(address);
+                    failures = 0;
+                    status.succeeded(Step::Address);
+                    services.address
+                }
+                Err(error) => {
+                    failures += 1;
+                    let wait = services.retry(failures, &error);
+                    status.failed(Step::Address, &error, wait);
+                    wait
+                }
+            },
+            Err(error) => {
+                let wait = services.retries[0];
+                let error = Error::new(format!("no network: {error}"));
+                status.failed(Step::Address, &error, wait);
+                wait
+            }
+        };
+        sleep(wait).await;
+    }
+}
+
+struct Keeper<'a> {
+    services: &'a Services,
+    client: Client,
+    dns: &'a Dns,
+    name: &'a str,
+    file: PathBuf,
+    saved: Saved,
+    certificates: watch::Sender<Option<Certificate>>,
+    status: &'a Status,
+}
+
+impl Keeper<'_> {
+    /// Keeps a certificate that is valid.
+    async fn run(mut self) {
+        if let Some(certificate) = &self.saved.certificate {
+            self.status.certified(certificate.until);
+        }
+        let mut failures = 0;
+        loop {
+            let wait = if self.is_due().await {
+                // An order that failed late may have used the right to replace.
+                match self.renew(failures == 0).await {
+                    Ok(()) => {
+                        failures = 0;
+                        self.status.succeeded(Step::Certificate);
+                        self.services.certificate
+                    }
+                    Err(error) => {
+                        failures += 1;
+                        let wait = self.services.retry(failures, &error);
+                        self.status.failed(Step::Certificate, &error, wait);
+                        wait
+                    }
+                }
+            } else {
+                self.services.certificate
+            };
+            sleep(wait).await;
+        }
+    }
+
+    async fn is_due(&self) -> bool {
+        let Some(certificate) = &self.saved.certificate else {
+            return true;
+        };
+        if certificate.is_old(now()) {
+            return true;
+        }
+        let Some(account) = &self.saved.account else {
+            return false;
+        };
+        let suggested = acme::suggested_renewal(&self.client, account, certificate);
+        // Without an answer, its age decides.
+        matches!(timeout(MINUTE, suggested).await, Ok(Some(start)) if start <= now())
+    }
+
+    async fn renew(&mut self, replace: bool) -> Result<(), Error> {
+        let limit = self.services.settling + 15 * MINUTE;
+        timeout(limit, self.obtain(replace))
+            .await
+            .unwrap_or_else(|_| Err(Error::new("Let's Encrypt takes too long to answer")))
+    }
+
+    async fn obtain(&mut self, replace: bool) -> Result<(), Error> {
+        let (account, credentials) = acme::account(
+            &self.client,
+            &self.services.letsencrypt,
+            self.saved.account.as_ref(),
+        )
+        .await?;
+        self.saved.account = Some(credentials);
+        // Before the order: a certificate that cannot be kept would be asked for at each
+        // start, and only a few are given in a week.
+        self.save().await?;
+        let replaced = self.saved.certificate.as_ref().filter(|_| replace);
+        let certificate = acme::order(
+            &account,
+            self.dns,
+            self.name,
+            replaced,
+            self.services.settling,
+        )
+        .await?;
+        self.status.certified(certificate.until);
+        self.saved.certificate = Some(certificate.clone());
+        self.certificates.send_replace(Some(certificate));
+        self.save().await
+    }
+
+    async fn save(&self) -> Result<(), Error> {
+        let (saved, file) = (self.saved.clone(), self.file.clone());
+        tokio::task::spawn_blocking(move || saved.save(&file))
+            .await
+            .map_err(io::Error::from)
+            .flatten()
+            .map_err(|error| Error::new(format!("cannot write {}: {error}", self.file.display())))
+    }
+}
+
+/// Serves the pages from the first certificate until the home closes.
+async fn serve(
+    services: &Services,
+    listen: SocketAddr,
+    mut certificates: watch::Receiver<Option<Certificate>>,
+    app: Router,
+    status: &Status,
+) {
+    let mut changes = status.home.subscribe();
+    let closed = async move {
+        let _ = changes.wait_for(Option::is_none).await;
+    };
+    tokio::pin!(closed);
+
+    let ready = async {
+        let tls = loop {
+            let received = certificates.wait_for(Option::is_some).await;
+            let certificate = received.ok()?.clone()?;
+            match RustlsConfig::from_pem(certificate.chain.into(), certificate.key.into()).await {
+                Ok(tls) => break tls,
+                Err(error) => {
+                    eprintln!("https: the certificate cannot be used: {error}");
+                    certificates.changed().await.ok()?;
+                }
+            }
+        };
+        loop {
+            match TcpListener::bind(listen)
+                .await
+                .and_then(TcpListener::into_std)
+            {
+                Ok(listener) => return Some((tls, listener)),
+                Err(error) => {
+                    let error = Error::new(format!("cannot listen on {listen}: {error}"));
+                    status.failed(Step::Listen, &error, services.retries[0]);
+                    sleep(services.retries[0]).await;
+                }
+            }
+        }
+    };
+    let (tls, listener) = tokio::select! {
+        ready = ready => match ready {
+            Some(ready) => ready,
+            None => return,
+        },
+        () = &mut closed => return,
+    };
+    status.succeeded(Step::Listen);
+
+    let handle = Handle::new();
+    let server = async {
+        axum_server::from_tcp_rustls(listener, tls.clone())?
+            .handle(handle.clone())
+            .serve(app.into_make_service())
+            .await
+    };
+    let reload = async {
+        while certificates.changed().await.is_ok() {
+            let Some(certificate) = certificates.borrow_and_update().clone() else {
+                continue;
+            };
+            let (chain, key) = (certificate.chain.into(), certificate.key.into());
+            if let Err(error) = tls.reload_from_pem(chain, key).await {
+                eprintln!("https: the new certificate cannot be used: {error}");
+            }
+        }
+        std::future::pending::<()>().await;
+    };
+    let stop = async {
+        closed.await;
+        handle.graceful_shutdown(Some(CLOSING));
+        std::future::pending::<()>().await;
+    };
+    println!("listening on {}", status.address);
+    tokio::select! {
+        ended = server => {
+            if let Err(error) = ended {
+                eprintln!("https: the server stopped: {error}");
+            }
+        }
+        () = reload => {}
+        () = stop => {}
+    }
+}

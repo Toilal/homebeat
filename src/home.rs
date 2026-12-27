@@ -10,6 +10,7 @@ use utoipa::ToSchema;
 
 use crate::{
     device::{Device, Found},
+    https::Https,
     store::Store,
 };
 
@@ -42,6 +43,7 @@ struct Inner {
     added: BTreeMap<String, Device>,
     found: BTreeMap<String, Found>,
     discovery: Discovery,
+    https: Option<Https>,
 }
 
 impl Home {
@@ -53,6 +55,7 @@ impl Home {
                 added: by_id(added, |device| &device.id),
                 found: BTreeMap::new(),
                 discovery: Discovery::Searching,
+                https: None,
             }),
             changes: watch::Sender::new(Some(0)),
         })
@@ -165,6 +168,25 @@ impl Home {
         }
     }
 
+    /// None when it is not configured.
+    pub fn https(&self) -> Option<Https> {
+        let mut https = self.lock().https.clone();
+        if let Some(https) = &mut https
+            && https.expires.is_some_and(|expires| expires <= now())
+        {
+            https.address = None;
+        }
+        https
+    }
+
+    pub fn set_https(&self, https: Https) {
+        let mut inner = self.lock();
+        if inner.https.as_ref() != Some(&https) {
+            inner.https = Some(https);
+            self.changed();
+        }
+    }
+
     pub fn subscribe(&self) -> watch::Receiver<Option<u64>> {
         self.changes.subscribe()
     }
@@ -208,7 +230,7 @@ fn by_id<T>(items: Vec<T>, id: impl Fn(&T) -> &String) -> BTreeMap<String, T> {
         .collect()
 }
 
-fn now() -> i64 {
+pub fn now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |time| time.as_secs().cast_signed())

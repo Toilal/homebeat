@@ -3,6 +3,7 @@ mod config;
 mod device;
 mod discovery;
 mod home;
+mod https;
 mod store;
 mod ui;
 mod web;
@@ -39,7 +40,13 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     println!("listening on http://{}", listener.local_addr()?);
     tokio::spawn(discovery::run(home.clone()));
 
-    axum::serve(listener, web::router(home.clone()))
+    let app = web::router(home.clone());
+    let https = config.https.map(|https| {
+        let file = https::file(&config.database);
+        tokio::spawn(https::run(https, file, home.clone(), app.clone()))
+    });
+
+    axum::serve(listener, app)
         .with_graceful_shutdown({
             let home = home.clone();
             async move {
@@ -51,6 +58,11 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
         })
         .await?;
+    if let Some(https) = https
+        && let Err(error) = https.await
+    {
+        eprintln!("https: {error}");
+    }
     home.save_seen();
     Ok(())
 }

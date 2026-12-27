@@ -1,7 +1,8 @@
 # homebeat
 
 A tiny home automation service, written for one home and light enough for a Raspberry
-Pi 2. Everything stays on the local network: no cloud, no account.
+Pi 2. Everything stays on the local network: no cloud, no account. Only the optional
+[`https` address](#open-it-over-https) talks to the internet, to keep its certificate.
 
 It finds the devices that announce themselves on the network (mDNS), and keeps those you
 add to your home: plugs, lights and others. It does not control them yet. What it is meant
@@ -27,6 +28,38 @@ Another configuration file can be given: `homebeat /etc/homebeat.toml`.
 
 The page has no password: keep it on the local network.
 
+## Open it over HTTPS
+
+Phones install a web application only from an `https` address. homebeat gets one on the local
+network, with a certificate from [Let's Encrypt](https://letsencrypt.org) that it renews by
+itself. It takes a name, held by one of two free services, and its token in the `[https]`
+table of `homebeat.toml`, which `homebeat.example.toml` describes:
+
+- **[deSEC](https://desec.io)**, with a domain of your own. To leave the domain where it is,
+  create only a subdomain at deSEC, such as `home.example.org`, and add two `NS` records for
+  `home` at your current provider: `ns1.desec.io.` and `ns2.desec.org.`. Then set `name` to a
+  name in it, such as `homebeat.home.example.org`, and `zone` to `home.example.org`.
+  [Limit the token](https://desec.readthedocs.io/en/latest/auth/tokens.html) to what homebeat
+  writes: after the default policy, which allows nothing, one for `A` on `homebeat` and one for
+  `TXT` on `_acme-challenge.homebeat`.
+- **[DuckDNS](https://www.duckdns.org)**, with a free name such as `NAME.duckdns.org`. Its token
+  opens the whole account.
+
+homebeat makes the name lead to its address on the local network, asks for the certificate, then
+listens on port 8443. The settings page gives the address to open, or tells what failed. `http`
+stays as it is, for when the internet or the certificate is missing.
+
+To know:
+
+- Let's Encrypt gives 5 certificates a week for a name: try the settings with `staging = true`
+  first. Using it accepts [its terms](https://letsencrypt.org/repository/).
+- Certificates are listed publicly: choose a name that says nothing of the home. It leads to a
+  local address, of no use from outside.
+- Some boxes refuse names that lead to a local address (DNS rebinding protection): allow the
+  name there if it does not open.
+- The Pi needs the `ca-certificates` package, which Raspberry Pi OS has.
+- The certificate and its key are in `homebeat.db-https`, beside the database.
+
 ## Develop
 
 `cargo x` gathers the development tools, and installs the packages of the UI when needed:
@@ -49,7 +82,7 @@ the UI from the schema, by orval.
 ## Build it for the Pi 2
 
 Compiled on a PC, never on the Pi. Beside Node for the UI, it takes
-[uv](https://docs.astral.sh/uv/), which fetches `zig` to compile SQLite for ARM:
+[uv](https://docs.astral.sh/uv/), which fetches `zig` to compile SQLite and `ring` for ARM:
 
 ```sh
 cargo x build

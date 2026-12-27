@@ -19,6 +19,7 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 use crate::{
     device::Device,
     home::{AddError, Discovery, Home},
+    https::Https,
 };
 
 #[derive(Clone)]
@@ -41,6 +42,8 @@ struct Status {
     version: &'static str,
     uptime_seconds: u64,
     discovery: Discovery,
+    /// None when it is not configured
+    https: Option<Https>,
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -66,6 +69,7 @@ async fn status(State(state): State<AppState>) -> Json<Status> {
         version: env!("CARGO_PKG_VERSION"),
         uptime_seconds: state.started.elapsed().as_secs(),
         discovery: state.home.discovery(),
+        https: state.home.https(),
     })
 }
 
