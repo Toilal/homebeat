@@ -4,6 +4,15 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width">
     <meta name="color-scheme" content="light dark">
+    <script>
+      // Before the first paint, which would otherwise be in the colours of the system.
+      try {
+        const theme = localStorage.getItem('theme')
+        if (theme === 'light' || theme === 'dark') {
+          document.querySelector('meta[name=color-scheme]').content = theme
+        }
+      } catch {}
+    </script>
     <title>homebeat</title>
   </head>
   <body>
