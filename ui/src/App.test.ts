@@ -247,3 +247,12 @@ test.each(['ArrowDown', 'ArrowUp', 'Home', 'End'])('%s scrolls from a button', a
   expect(event.defaultPrevented).toBe(false)
   expect(document.activeElement).toBe(button)
 })
+
+test('the theme picked in another tab applies here too', async () => {
+  await open('/parametres')
+  localStorage.setItem('theme', 'dark')
+  window.dispatchEvent(new StorageEvent('storage', { key: 'theme' }))
+  await flushPromises()
+  expect(shownTheme()).toBe('dark')
+  expect(themes()).toEqual([false, false, true])
+})

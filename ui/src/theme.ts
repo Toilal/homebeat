@@ -26,3 +26,9 @@ export function saveTheme(theme: Theme) {
     // The theme then holds until the page is closed.
   }
 }
+
+/** Tells when another tab saves a theme, until the function returned is called. */
+export function onThemeSaved(changed: () => void) {
+  window.addEventListener('storage', changed)
+  return () => window.removeEventListener('storage', changed)
+}
