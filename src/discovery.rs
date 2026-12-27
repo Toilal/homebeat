@@ -34,6 +34,8 @@ pub async fn run(home: Arc<Home>) {
             Err(error) => error.to_string(),
         };
         report(&home, Err(error));
+        // Nothing tells any more that the devices are there.
+        update(&home, Vec::new()).await;
         sleep(CHECK_EVERY).await;
     }
 }
