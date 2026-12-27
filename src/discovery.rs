@@ -9,7 +9,7 @@ use mdns_sd::{DaemonStatus, ResolvedService, ServiceDaemon, ServiceEvent};
 use tokio::{
     sync::mpsc::{self, UnboundedSender},
     task::spawn_blocking,
-    time::{MissedTickBehavior, interval, sleep},
+    time::{Instant, MissedTickBehavior, interval, sleep, sleep_until},
 };
 
 use crate::{
@@ -22,6 +22,8 @@ const SERVICE_TYPES: &str = "_services._dns-sd._udp.local.";
 
 /// Most devices answer within a second.
 const FIRST_ANSWERS: Duration = Duration::from_secs(5);
+/// The services of a device answer one by one: they are taken in together.
+const SETTLE: Duration = Duration::from_secs(1);
 const CHECK_EVERY: Duration = Duration::from_secs(30);
 
 /// Keeps the home up to date with what announces itself, for as long as homebeat runs.
@@ -48,6 +50,8 @@ async fn follow(home: &Arc<Home>, daemon: &ServiceDaemon) -> String {
     check.set_missed_tick_behavior(MissedTickBehavior::Delay);
     check.reset_after(FIRST_ANSWERS);
 
+    let mut settled = None;
+
     loop {
         tokio::select! {
             Some(event) = events.recv() => {
@@ -68,8 +72,11 @@ async fn follow(home: &Arc<Home>, daemon: &ServiceDaemon) -> String {
                     }
                     _ => continue,
                 }
-                let (home, found) = (home.clone(), devices(services.values()));
-                let _ = spawn_blocking(move || home.update(found)).await;
+                settled.get_or_insert_with(|| Instant::now() + SETTLE);
+            }
+            () = sleep_until(settled.unwrap_or_else(Instant::now)), if settled.is_some() => {
+                settled = None;
+                update(home, devices(services.values())).await;
             }
             _ = check.tick() => {
                 let Ok(status) = daemon.status() else {
@@ -93,6 +100,11 @@ async fn follow(home: &Arc<Home>, daemon: &ServiceDaemon) -> String {
             }
         }
     }
+}
+
+async fn update(home: &Arc<Home>, found: Vec<Found>) {
+    let home = home.clone();
+    let _ = spawn_blocking(move || home.update(found)).await;
 }
 
 fn browse(

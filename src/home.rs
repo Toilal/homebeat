@@ -124,11 +124,15 @@ impl Home {
             match found.get(&device.id) {
                 Some(found) if found.kind.precision() >= device.kind.precision() => {
                     updated = Device::seen(found, device.last_seen);
+                    updated.model = updated.model.or(device.model.clone());
+                    updated.address = updated.address.or(device.address.clone());
                 }
                 // The machine answers, but without the service it was added for.
                 Some(found) => {
                     updated.seen = true;
-                    updated.address.clone_from(&found.address);
+                    if found.address.is_some() {
+                        updated.address.clone_from(&found.address);
+                    }
                 }
                 None if device.seen => {
                     updated.seen = false;
@@ -334,6 +338,23 @@ pub mod tests {
             for device in [&home.devices()[0], &stored(&home)[0]] {
                 assert_eq!((device.kind, device.name.as_str()), (kept, kept.as_str()));
             }
+        }
+    }
+
+    #[test]
+    fn what_a_device_does_not_tell_yet_is_kept() {
+        let home = home();
+        home.update(vec![plug("192.0.2.1")]);
+        home.add("shellyplugmg3-1").unwrap();
+        home.update(vec![Found {
+            model: None,
+            address: None,
+            port: None,
+            ..plug("192.0.2.1")
+        }]);
+        for device in [&home.devices()[0], &stored(&home)[0]] {
+            assert_eq!(device.model.as_deref(), Some("PlugMG3"));
+            assert_eq!(device.address.as_deref(), Some("192.0.2.1"));
         }
     }
 
