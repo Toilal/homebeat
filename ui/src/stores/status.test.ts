@@ -1,17 +1,14 @@
 import { createPinia, setActivePinia } from 'pinia'
-import { beforeEach, expect, test, vi } from 'vitest'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
-import { api } from '../api/client'
 import { useStatusStore } from './status'
 
-beforeEach(() => {
-  vi.restoreAllMocks()
-  setActivePinia(createPinia())
-})
+beforeEach(() => setActivePinia(createPinia()))
+afterEach(() => vi.unstubAllGlobals())
 
 test('keeps the status of the service', async () => {
   const data = { version: '1.2.3', uptime_seconds: 4 }
-  vi.spyOn(api, 'GET').mockResolvedValue({ data, response: new Response() })
+  vi.stubGlobal('fetch', async () => Response.json(data))
   const store = useStatusStore()
   await store.load()
   expect(store.status).toEqual(data)
@@ -19,7 +16,16 @@ test('keeps the status of the service', async () => {
 })
 
 test('tells when the service does not answer', async () => {
-  vi.spyOn(api, 'GET').mockRejectedValue(new TypeError('network'))
+  vi.stubGlobal('fetch', async () => {
+    throw new TypeError('network')
+  })
+  const store = useStatusStore()
+  await store.load()
+  expect(store.unreachable).toBe(true)
+})
+
+test('tells when the service answers an error', async () => {
+  vi.stubGlobal('fetch', async () => new Response('', { status: 500 }))
   const store = useStatusStore()
   await store.load()
   expect(store.unreachable).toBe(true)

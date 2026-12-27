@@ -29,7 +29,7 @@ pub fn router() -> OpenApiRouter<AppState> {
 }
 
 /// The running service
-#[utoipa::path(get, path = "/status", responses((status = OK, body = Status)))]
+#[utoipa::path(get, path = "/status", responses((status = OK, description = "Its version and uptime", body = Status)))]
 async fn status(State(state): State<AppState>) -> Json<Status> {
     Json(Status {
         version: env!("CARGO_PKG_VERSION"),

@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 
-import { api, type Status } from '../api/client'
+import { status as fetchStatus, type Status } from '../api/generated'
 
 export const useStatusStore = defineStore('status', () => {
   const status = ref<Status>()
@@ -9,9 +9,8 @@ export const useStatusStore = defineStore('status', () => {
 
   async function load() {
     try {
-      const { data } = await api.GET('/api/status')
-      status.value = data
-      unreachable.value = !data
+      status.value = await fetchStatus()
+      unreachable.value = false
     } catch {
       unreachable.value = true
     }

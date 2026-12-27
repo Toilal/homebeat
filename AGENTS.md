@@ -13,6 +13,8 @@
   the Pi. Its texts are in French.
 - **API**: under `/api`, declared with `utoipa`. After a change to it, run
   `UPDATE_OPENAPI=1 cargo test`, which rewrites `ui/openapi.json`; never edit it by hand.
+  The UI calls the API through the client orval generates from it, never `fetch`:
+  `ui/src/api/request.ts` throws on any status but 2xx.
 - Before committing: `npm run build` and `npm test` in `ui/`, then `cargo fmt --check`,
   `cargo clippy --all-targets -- -D warnings`, `cargo test`, `cargo pi`.
 - Commit messages follow Conventional Commits.

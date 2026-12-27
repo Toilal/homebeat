@@ -11,6 +11,7 @@
         "operationId": "status",
         "responses": {
           "200": {
+            "description": "Its version and uptime",
             "content": {
               "application/json": {
                 "schema": {

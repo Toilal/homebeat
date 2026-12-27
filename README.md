@@ -32,7 +32,7 @@ npm run dev                              # http://localhost:5173, reloads on cha
 ```
 
 The API is under `/api`. Its schema, `ui/openapi.json`, is generated from the Rust code,
-and the types of the UI from the schema. After a change to the API:
+and the client of the UI from the schema, by orval. After a change to the API:
 
 ```sh
 UPDATE_OPENAPI=1 cargo test

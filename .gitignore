@@ -7,4 +7,4 @@ CLAUDE.local.md
 /.pacenotes/prototype/
 /ui/node_modules/
 /ui/dist/
-/ui/src/api/schema.d.ts
+/ui/src/api/generated.ts
