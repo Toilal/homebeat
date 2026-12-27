@@ -506,6 +506,7 @@ async fn serve(
         let acceptor = Redirect::new(tls.clone(), status.address.clone(), services.opening);
         axum_server::from_tcp(listener)?
             .acceptor(acceptor)
+            .first_request_timeout(services.opening)
             .handle(handle.clone())
             .serve(app.into_make_service())
             .await
