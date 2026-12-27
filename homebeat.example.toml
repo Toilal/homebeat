@@ -1,0 +1,2 @@
+# Copy to homebeat.toml, which git ignores: it will hold keys and passwords.
+listen = "0.0.0.0:8080"

@@ -1,0 +1,6 @@
+# rust-lld ships with Rust: no ARM toolchain is needed while every crate is pure Rust.
+[target.armv7-unknown-linux-musleabihf]
+linker = "rust-lld"
+
+[alias]
+pi = "build --release --target armv7-unknown-linux-musleabihf"

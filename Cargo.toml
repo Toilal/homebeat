@@ -1,0 +1,21 @@
+[package]
+name = "homebeat"
+version = "0.1.0"
+edition = "2024"
+description = "A tiny home automation service for a Raspberry Pi 2"
+repository = "https://github.com/Toilal/homebeat"
+publish = false
+
+[dependencies]
+axum = "0.8.9"
+serde = { version = "1.0.230", features = ["derive"] }
+tokio = { version = "1.55.0", features = ["macros", "net", "rt-multi-thread", "signal"] }
+toml = "1.2.3"
+
+[dev-dependencies]
+tower = { version = "0.5.3", features = ["util"] }
+
+[profile.release]
+lto = true
+strip = true
+codegen-units = 1
