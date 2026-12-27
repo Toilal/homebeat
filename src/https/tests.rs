@@ -52,6 +52,9 @@ struct Fake {
     suggested: AtomicI64,
     /// Where homebeat is on the network
     address: Mutex<Option<Ipv4Addr>>,
+    accounts: AtomicUsize,
+    /// The kind of refusal the orders get, those of a new account excepted
+    order_refusal: Mutex<Option<&'static str>>,
     /// A folder made while it gives a certificate, where homebeat has to write a file
     in_the_way: Mutex<Option<PathBuf>>,
 }
@@ -76,6 +79,8 @@ impl Fake {
             acme_refuses: AtomicBool::new(false),
             suggested: AtomicI64::new(i64::from(u32::MAX)),
             address: Mutex::new(Some(Ipv4Addr::new(192, 0, 2, 7))),
+            accounts: AtomicUsize::new(0),
+            order_refusal: Mutex::default(),
             in_the_way: Mutex::default(),
         });
         let app = Router::new().fallback(answer).with_state(fake.clone());
@@ -127,8 +132,17 @@ impl Fake {
         let url = &self.url;
         let mut order = self.order.lock().unwrap();
         match path {
-            "/account" => (StatusCode::CREATED, json!({ "status": "valid" })),
+            "/account" => {
+                self.accounts.fetch_add(1, Ordering::SeqCst);
+                *self.order_refusal.lock().unwrap() = None;
+                (StatusCode::CREATED, json!({ "status": "valid" }))
+            }
             "/new-order" => {
+                if let Some(kind) = *self.order_refusal.lock().unwrap() {
+                    let kind = format!("urn:ietf:params:acme:error:{kind}");
+                    let problem = json!({ "type": kind, "detail": "no order" });
+                    return (StatusCode::FORBIDDEN, problem);
+                }
                 self.orders.fetch_add(1, Ordering::SeqCst);
                 *order = json!({
                     "status": "pending",
@@ -311,6 +325,15 @@ impl Running {
             }
             let state = self.home.https();
             assert!(start.elapsed().as_secs() < 20, "never {what}: {state:?}");
+            sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    /// The certificate is used before it is written.
+    async fn until_kept(&self, file: &Path) {
+        let start = Instant::now();
+        while Saved::load(file, &self.config).certificate.is_none() {
+            assert!(start.elapsed().as_secs() < 20, "never kept");
             sleep(Duration::from_millis(5)).await;
         }
     }
@@ -566,6 +589,67 @@ async fn a_renewal_that_failed_is_forgotten_once_none_is_due() {
     running
         .until("forgotten", |https| https.failures.is_empty())
         .await;
+    running.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_account_that_cannot_be_used_is_replaced() {
+    let fake = Fake::start().await;
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("https");
+    let config = config(DESEC);
+    let ready = |https: &Https| https.address.is_some();
+    let running = run(&fake, &config, &file);
+    running.until("ready", ready).await;
+    running.until_kept(&file).await;
+    running.stop().await;
+    let saved: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let account = &saved["account"];
+    let mut broken_key = account.clone();
+    broken_key["key_pkcs8"] = "AAAA".into();
+
+    for (account, refusal, made) in [
+        (account, None, 0),
+        (account, Some("accountDoesNotExist"), 1),
+        (account, Some("unauthorized"), 1),
+        (&json!({ "id": "a" }), None, 1),
+        (&broken_key, None, 1),
+    ] {
+        let without = json!({ "staging": false, "account": account, "certificate": null });
+        std::fs::write(&file, without.to_string()).unwrap();
+        *fake.order_refusal.lock().unwrap() = refusal;
+        fake.accounts.store(0, Ordering::SeqCst);
+        let running = run(&fake, &config, &file);
+        let https = running
+            .until(&format!("ready: {refusal:?}, {account}"), ready)
+            .await;
+        assert_eq!(https.failures, []);
+        assert_eq!(fake.accounts.load(Ordering::SeqCst), made, "{refusal:?}");
+        running.until_kept(&file).await;
+        running.stop().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_account_is_kept_when_something_else_is_refused() {
+    let fake = Fake::start().await;
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("https");
+    let config = config(DESEC);
+    let refused = |https: &Https| {
+        let refused = |failure: &Failure| failure.message.contains("no order");
+        https.failures.iter().any(refused)
+    };
+    // The account is made first, then its orders are refused.
+    fake.dns_refuses.store(true, Ordering::SeqCst);
+    let running = run(&fake, &config, &file);
+    running
+        .until("failed", |https| https.failures.len() == 2)
+        .await;
+    *fake.order_refusal.lock().unwrap() = Some("rateLimited");
+    running.until("refused", refused).await;
+    sleep(Duration::from_millis(100)).await;
+    assert_eq!(fake.accounts.load(Ordering::SeqCst), 1);
     running.stop().await;
 }
 

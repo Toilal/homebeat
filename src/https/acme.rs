@@ -22,14 +22,18 @@ impl From<instant_acme::Error> for Error {
     }
 }
 
-/// The account kept, or else a new one, with what to keep of it.
+/// The account kept, or a new one when it cannot be read, with what to keep of it.
 pub async fn account(
     client: &Client,
     directory: &str,
     kept: Option<&Value>,
 ) -> Result<(Account, Value), Error> {
     if let Some(kept) = kept {
-        return Ok((restore(client, kept).await?, kept.clone()));
+        match restore(client, kept).await {
+            Ok(Some(account)) => return Ok((account, kept.clone())),
+            Ok(None) => eprintln!("https: the account kept cannot be read, making another"),
+            Err(error) => return Err(error.into()),
+        }
     }
     let new = NewAccount {
         contact: &[],
@@ -43,10 +47,33 @@ pub async fn account(
     Ok((account, credentials))
 }
 
-async fn restore(client: &Client, kept: &Value) -> Result<Account, Error> {
-    let credentials = AccountCredentials::deserialize(kept).map_err(Error::new)?;
+/// None when it cannot be read.
+async fn restore(client: &Client, kept: &Value) -> Result<Option<Account>, instant_acme::Error> {
+    let Ok(credentials) = AccountCredentials::deserialize(kept) else {
+        return Ok(None);
+    };
     let builder = Account::builder_with_http(Box::new(client.clone()));
-    Ok(builder.from_credentials(credentials).await?)
+    match builder.from_credentials(credentials).await {
+        Ok(account) => Ok(Some(account)),
+        Err(
+            instant_acme::Error::KeyRejected
+            | instant_acme::Error::Crypto
+            | instant_acme::Error::Str(_),
+        ) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// Whether Let's Encrypt refuses the account itself: removed, or deactivated.
+pub fn refuses_account(error: &instant_acme::Error) -> bool {
+    let instant_acme::Error::Api(problem) = error else {
+        return false;
+    };
+    let kind = problem.r#type.as_deref().unwrap_or_default();
+    matches!(
+        kind.strip_prefix("urn:ietf:params:acme:error:"),
+        Some("accountDoesNotExist" | "unauthorized")
+    )
 }
 
 /// When Let's Encrypt would rather have the certificate renewed, if it says so.
@@ -57,19 +84,16 @@ pub async fn suggested_renewal(
 ) -> Option<i64> {
     let der = certificate.der()?;
     let id = CertificateIdentifier::try_from(&der).ok()?;
-    let account = restore(client, account).await.ok()?;
+    let account = restore(client, account).await.ok()??;
     let (renewal, _) = account.renewal_info(&id).await.ok()?;
     Some(renewal.suggested_window.start.unix_timestamp())
 }
 
-/// Proves the name by its DNS, then gets a certificate for it.
 pub async fn order(
     account: &Account,
-    dns: &Dns,
     name: &str,
     replaced: Option<&Certificate>,
-    settling: Duration,
-) -> Result<Certificate, Error> {
+) -> Result<Order, instant_acme::Error> {
     let identifiers = [Identifier::Dns(name.to_owned())];
     let mut new = NewOrder::new(&identifiers);
     let replaced = replaced.and_then(Certificate::der);
@@ -79,7 +103,16 @@ pub async fn order(
     {
         new = new.replaces(id);
     }
-    let mut order = account.new_order(&new).await?;
+    account.new_order(&new).await
+}
+
+/// Proves the name by its DNS, then gets the certificate ordered for it.
+pub async fn certificate(
+    mut order: Order,
+    dns: &Dns,
+    name: &str,
+    settling: Duration,
+) -> Result<Certificate, Error> {
     let mut published = None;
     let proved = prove(&mut order, dns, settling, &mut published).await;
     if let Some(challenge) = published
