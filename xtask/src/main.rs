@@ -106,7 +106,7 @@ fn refresh_client(ui: bool) -> Result {
     Ok(())
 }
 
-/// A child process, killed when dropped.
+/// A child process, stopped when dropped.
 struct Running {
     name: String,
     child: Child,
@@ -129,6 +129,15 @@ impl Running {
 
 impl Drop for Running {
     fn drop(&mut self) {
+        // Asked first, so that homebeat closes its connections: the UI then connects again.
+        let pid = self.child.id().to_string();
+        let _ = Command::new("kill").arg(pid).status();
+        for _ in 0..20 {
+            if self.stopped().is_some() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
