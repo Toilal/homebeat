@@ -2,7 +2,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia } from 'pinia'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
-import type { Device, Discovery } from './api/generated'
+import type { Device, Discovery, Https } from './api/generated'
 import App from './App.vue'
 import { router } from './router'
 import { newVuetify } from './vuetify'
@@ -19,7 +19,7 @@ const plug: Device = {
   last_seen: 1_700_000_000,
 }
 
-let service: { added: Device[]; discovered: Device[]; discovery: Discovery; broken: boolean }
+let service: { added: Device[]; discovered: Device[]; discovery: Discovery; https?: Https; broken: boolean }
 let tellChange: () => void
 let app: ReturnType<typeof mount>
 let setSystem: (dark: boolean) => void
@@ -56,8 +56,8 @@ beforeEach(() => {
   )
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
     if (url === '/api/status') {
-      const { discovery } = service
-      return Response.json({ version: '1', uptime_seconds: 1, discovery })
+      const { discovery, https = null } = service
+      return Response.json({ version: '1', uptime_seconds: 1, discovery, https })
     }
     if (init.method === 'POST' || init.method === 'DELETE') {
       if (service.broken) return new Response('', { status: 500 })
@@ -255,4 +255,44 @@ test('the theme picked in another tab applies here too', async () => {
   await flushPromises()
   expect(shownTheme()).toBe('dark')
   expect(themes()).toEqual([false, false, true])
+})
+
+const secure = () => app.findAll('.v-card').at(-1)!
+
+test('the settings tell that the secure access is not configured', async () => {
+  await open('/parametres')
+  expect(secure().text()).toContain('Non configuré')
+  expect(secure().text()).toContain('[https]')
+})
+
+test('the settings follow the certificate from its request to its address', async () => {
+  service.https = { address: null, expires: null, failures: [] }
+  await open('/parametres')
+  expect(secure().text()).toContain('Certificat en cours d’obtention…')
+  const address = 'https://home.example.org:8443'
+  service.https = { address, expires: 4_000_000_000, failures: [] }
+  tellChange()
+  await flushPromises()
+  expect(secure().get('a').attributes('href')).toBe(address)
+  expect(secure().text()).toContain('Certificat valable jusqu’au 2 oct. 2096')
+  expect(secure().text()).not.toContain('en cours')
+})
+
+test('the settings tell what failed, when it is tried again, and the address still valid', async () => {
+  const address = 'https://home.example.org:8443'
+  const failure = { step: 'certificate', message: 'deSEC asks to wait', retry: 4_000_000_000 } as const
+  service.https = { address, expires: 4_100_000_000, failures: [failure] }
+  await open('/parametres')
+  const alert = secure().get('[role=alert]').text()
+  expect(alert).toContain('Le certificat n’a pas pu être obtenu.')
+  expect(alert).toContain('deSEC asks to wait')
+  expect(alert).toContain('Nouvel essai le 2 oct. 2096')
+  expect(secure().get('a').attributes('href')).toBe(address)
+})
+
+test('the settings tell that the certificate has expired', async () => {
+  service.https = { address: null, expires: 1_700_000_000, failures: [] }
+  await open('/parametres')
+  expect(secure().text()).toContain('Certificat expiré le')
+  expect(secure().find('a').exists()).toBe(false)
 })

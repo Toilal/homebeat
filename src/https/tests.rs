@@ -1,0 +1,683 @@
+//! Against one local server that plays Let's Encrypt, deSEC and DuckDNS.
+
+use std::{
+    os::unix::fs::PermissionsExt,
+    path::Path,
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering},
+    },
+    time::Instant,
+};
+
+use axum::{
+    extract::{Request, State},
+    http::{Method, StatusCode, header::RETRY_AFTER},
+    response::{IntoResponse, Response},
+};
+use base64::{Engine, prelude::BASE64_URL_SAFE_NO_PAD};
+use http_body_util::BodyExt;
+use rcgen::{BasicConstraints, CertificateParams, CertificateSigningRequestParams, IsCa, KeyPair};
+use rustls::{ClientConfig, RootCertStore, pki_types::ServerName};
+use serde_json::{Value, json};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpStream,
+    task::JoinHandle,
+};
+use tokio_rustls::{TlsConnector, client::TlsStream};
+use x509_parser::parse_x509_certificate;
+
+use super::*;
+use crate::{config::Config, home::tests::home, web};
+
+const DAY: i64 = 24 * 3600;
+const TOKEN: &str = "s3cret-token";
+const DESEC: &str = "name = 'home.example.org'\ndns = 'desec'\nzone = 'example.org'";
+const DUCKDNS: &str = "name = 'home.duckdns.org'\ndns = 'duckdns'";
+
+struct Fake {
+    url: String,
+    ca: rcgen::Issuer<'static, KeyPair>,
+    ca_certificate: rcgen::Certificate,
+    /// The changes asked from the DNS services
+    changes: Mutex<Vec<String>>,
+    challenge: Mutex<Option<String>>,
+    order: Mutex<Value>,
+    chain: Mutex<String>,
+    orders: AtomicUsize,
+    dns_refuses: AtomicBool,
+    acme_refuses: AtomicBool,
+    /// When it suggests to renew any certificate
+    suggested: AtomicI64,
+}
+
+impl Fake {
+    async fn start() -> Arc<Self> {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut params = CertificateParams::default();
+        params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        let key = KeyPair::generate().unwrap();
+        let ca_certificate = params.self_signed(&key).unwrap();
+        let fake = Arc::new(Self {
+            url: format!("http://{}", listener.local_addr().unwrap()),
+            ca: rcgen::Issuer::new(params, key),
+            ca_certificate,
+            changes: Mutex::default(),
+            challenge: Mutex::default(),
+            order: Mutex::default(),
+            chain: Mutex::default(),
+            orders: AtomicUsize::new(0),
+            dns_refuses: AtomicBool::new(false),
+            acme_refuses: AtomicBool::new(false),
+            suggested: AtomicI64::new(i64::from(u32::MAX)),
+        });
+        let app = Router::new().fallback(answer).with_state(fake.clone());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        fake
+    }
+
+    fn services(&self) -> Services {
+        let short = Duration::from_millis(20);
+        Services {
+            letsencrypt: format!("{}/directory", self.url),
+            desec: self.url.clone(),
+            duckdns: self.url.clone(),
+            settling: Duration::ZERO,
+            retries: [short; 4],
+            certificate: short,
+            address: short,
+        }
+    }
+
+    fn orders(&self) -> usize {
+        self.orders.load(Ordering::SeqCst)
+    }
+
+    fn changes(&self) -> Vec<String> {
+        self.changes.lock().unwrap().clone()
+    }
+
+    fn issue(&self, mut params: CertificateParams, key: &impl rcgen::PublicKeyData) -> String {
+        params.use_authority_key_identifier_extension = true;
+        params.signed_by(key, &self.ca).unwrap().pem()
+    }
+
+    /// One made some days ago, for 90 days.
+    fn certificate(&self, name: &str, age: i64) -> Certificate {
+        let key = KeyPair::generate().unwrap();
+        let mut params = CertificateParams::new([name.to_owned()]).unwrap();
+        let from = x509_parser::time::ASN1Time::from_timestamp(now() - age * DAY).unwrap();
+        params.not_before = from.to_datetime();
+        params.not_after = params.not_before + Duration::from_secs(90 * 24 * 3600);
+        Certificate::new(name, self.issue(params, &key), key.serialize_pem()).unwrap()
+    }
+
+    fn acme(&self, path: &str, payload: &Value) -> (StatusCode, Value) {
+        let url = &self.url;
+        let mut order = self.order.lock().unwrap();
+        match path {
+            "/account" => (StatusCode::CREATED, json!({ "status": "valid" })),
+            "/new-order" => {
+                self.orders.fetch_add(1, Ordering::SeqCst);
+                *order = json!({
+                    "status": "pending",
+                    "identifiers": payload["identifiers"],
+                    "authorizations": [format!("{url}/authorization")],
+                    "finalize": format!("{url}/finalize"),
+                });
+                if let Some(replaces) = payload.get("replaces") {
+                    order["replaces"] = replaces.clone();
+                }
+                (StatusCode::CREATED, order.clone())
+            }
+            "/authorization" => {
+                let refused = order["status"] == "invalid";
+                let mut challenge = json!({
+                    "type": "dns-01", "url": format!("{url}/challenge"), "token": "abc",
+                    "status": "pending",
+                });
+                if refused {
+                    challenge["status"] = "invalid".into();
+                    challenge["error"] = json!({ "detail": "no TXT record found" });
+                }
+                let authorization = json!({
+                    "identifier": order["identifiers"][0],
+                    "status": if refused { "invalid" } else { "pending" },
+                    "challenges": [challenge],
+                });
+                (StatusCode::OK, authorization)
+            }
+            "/challenge" => {
+                let published = self.challenge.lock().unwrap().is_some();
+                let proved = published && !self.acme_refuses.load(Ordering::SeqCst);
+                order["status"] = if proved { "ready" } else { "invalid" }.into();
+                let challenge = json!({
+                    "type": "dns-01", "url": format!("{url}/challenge"), "token": "abc",
+                    "status": "processing",
+                });
+                (StatusCode::OK, challenge)
+            }
+            "/finalize" => {
+                let csr = payload["csr"].as_str().unwrap();
+                let csr = BASE64_URL_SAFE_NO_PAD.decode(csr).unwrap();
+                let csr = CertificateSigningRequestParams::from_der(&csr.into()).unwrap();
+                *self.chain.lock().unwrap() = {
+                    let mut params = csr.params;
+                    let from = x509_parser::time::ASN1Time::from_timestamp(now()).unwrap();
+                    params.not_before = from.to_datetime();
+                    params.not_after = params.not_before + Duration::from_secs(90 * 24 * 3600);
+                    self.issue(params, &csr.public_key)
+                };
+                order["status"] = "valid".into();
+                order["certificate"] = format!("{url}/certificate").into();
+                (StatusCode::OK, order.clone())
+            }
+            "/order" => (StatusCode::OK, order.clone()),
+            _ => (StatusCode::NOT_FOUND, json!({ "detail": path })),
+        }
+    }
+}
+
+async fn answer(State(fake): State<Arc<Fake>>, request: Request) -> Response {
+    let (head, body) = request.into_parts();
+    let body = body.collect().await.unwrap().to_bytes();
+    let path = head.uri.path();
+    let refused = fake.dns_refuses.load(Ordering::SeqCst);
+    if path.starts_with("/api/v1/") || path == "/update" {
+        let text = String::from_utf8(body.to_vec()).unwrap();
+        let mut changes = fake.changes.lock().unwrap();
+        let mut challenge = fake.challenge.lock().unwrap();
+        if path == "/update" {
+            let query = head.uri.query().unwrap();
+            changes.push(query.to_owned());
+            if refused {
+                return "KO".into_response();
+            }
+            if query.contains("&txt=") {
+                *challenge = (!query.contains("&clear=true")).then(|| query.to_owned());
+            }
+            return "OK".into_response();
+        }
+        assert_eq!(head.method, Method::PATCH);
+        assert_eq!(head.headers["authorization"], format!("Token {TOKEN}"));
+        changes.push(format!("{path} {text}"));
+        if refused {
+            // Repeats the token, as a service that fails might.
+            return (StatusCode::BAD_REQUEST, format!("not {TOKEN}")).into_response();
+        }
+        let record = &serde_json::from_str::<Value>(&text).unwrap()[0];
+        if record["type"] == "TXT" {
+            *challenge = record["records"][0].as_str().map(str::to_owned);
+        }
+        return StatusCode::OK.into_response();
+    }
+    let url = &fake.url;
+    let nonce = [("replay-nonce", "nonce")];
+    if path == "/directory" {
+        let directory = json!({
+            "newNonce": format!("{url}/nonce"),
+            "newAccount": format!("{url}/account"),
+            "newOrder": format!("{url}/new-order"),
+            "revokeCert": format!("{url}/revoke"),
+            "keyChange": format!("{url}/key"),
+            "renewalInfo": format!("{url}/renewal"),
+        });
+        return axum::Json(directory).into_response();
+    }
+    if path == "/nonce" {
+        return nonce.into_response();
+    }
+    if path.starts_with("/renewal/") {
+        let time = |time| {
+            let time = x509_parser::time::ASN1Time::from_timestamp(time).unwrap();
+            let time = time.to_datetime();
+            let (date, clock) = (time.date(), time.time());
+            format!("{date}T{clock:0>10}Z")
+        };
+        let start = fake.suggested.load(Ordering::SeqCst);
+        let window = json!({ "suggestedWindow": { "start": time(start), "end": time(start) } });
+        return ([(RETRY_AFTER, "60")], axum::Json(window)).into_response();
+    }
+    if path == "/certificate" {
+        return (nonce, fake.chain.lock().unwrap().clone()).into_response();
+    }
+    let signed: Value = serde_json::from_slice(&body).unwrap();
+    let payload = BASE64_URL_SAFE_NO_PAD
+        .decode(signed["payload"].as_str().unwrap())
+        .unwrap();
+    let payload = serde_json::from_slice(&payload).unwrap_or_default();
+    let (status, body) = fake.acme(path, &payload);
+    let location = [("location", format!("{url}/order"))];
+    (status, nonce, location, axum::Json(body)).into_response()
+}
+
+fn config(table: &str) -> config::Https {
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let listen = port.local_addr().unwrap();
+    let text = format!("[https]\nlisten = '{listen}'\n{table}\ntoken = '{TOKEN}'");
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("homebeat.toml");
+    std::fs::write(&file, text).unwrap();
+    Config::load(&file).unwrap().https.unwrap()
+}
+
+struct Running {
+    fake: Arc<Fake>,
+    home: Arc<Home>,
+    config: config::Https,
+    task: JoinHandle<()>,
+}
+
+/// Addresses go from the first to the last, then stay there.
+fn run(
+    fake: &Arc<Fake>,
+    config: &config::Https,
+    file: &Path,
+    addresses: &'static [&'static str],
+) -> Running {
+    let home = Arc::new(home());
+    let looks = AtomicUsize::new(0);
+    let address = move || {
+        let look = looks.fetch_add(1, Ordering::SeqCst);
+        Ok(addresses[look.min(addresses.len() - 1)].parse().unwrap())
+    };
+    let app = web::router(home.clone());
+    let task = tokio::spawn({
+        let (services, config, file) = (fake.services(), config.clone(), file.to_owned());
+        let home = home.clone();
+        async move { run_with(services, address, config, file, home, app).await }
+    });
+    Running {
+        fake: fake.clone(),
+        home,
+        config: config.clone(),
+        task,
+    }
+}
+
+impl Running {
+    async fn until(&self, what: &str, reached: impl Fn(&Https) -> bool) -> Https {
+        let start = Instant::now();
+        loop {
+            if let Some(https) = self.home.https().filter(&reached) {
+                return https;
+            }
+            let state = self.home.https();
+            assert!(start.elapsed().as_secs() < 20, "never {what}: {state:?}");
+            sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    /// Trusts the fake authority only, and checks the name.
+    async fn connect(&self) -> TlsStream<TcpStream> {
+        let mut roots = RootCertStore::empty();
+        roots.add(self.fake.ca_certificate.der().clone()).unwrap();
+        let provider = Arc::new(provider());
+        let config = ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        let start = Instant::now();
+        let stream = loop {
+            match TcpStream::connect(self.config.listen).await {
+                Ok(stream) => break stream,
+                Err(error) => assert!(start.elapsed().as_secs() < 20, "{error}"),
+            }
+            sleep(Duration::from_millis(5)).await;
+        };
+        let name = ServerName::try_from(self.config.name.clone()).unwrap();
+        let connector = TlsConnector::from(Arc::new(config));
+        connector.connect(name, stream).await.unwrap()
+    }
+
+    async fn serial(&self) -> Vec<u8> {
+        let stream = self.connect().await;
+        let certificate = &stream.get_ref().1.peer_certificates().unwrap()[0];
+        let (_, parsed) = parse_x509_certificate(certificate).unwrap();
+        parsed.raw_serial().to_vec()
+    }
+
+    async fn get(&self, path: &str) -> TlsStream<TcpStream> {
+        let mut stream = self.connect().await;
+        self.ask(&mut stream, path).await;
+        stream
+    }
+
+    async fn ask(&self, stream: &mut TlsStream<TcpStream>, path: &str) {
+        let request = format!("GET {path} HTTP/1.1\r\nhost: {}\r\n\r\n", self.config.name);
+        stream.write_all(request.as_bytes()).await.unwrap();
+    }
+
+    async fn stop(self) {
+        self.home.close();
+        timeout(CLOSING / 2, self.task)
+            .await
+            .expect("it does not stop")
+            .unwrap();
+    }
+}
+
+async fn read_until(stream: &mut TlsStream<TcpStream>, text: &str) -> String {
+    let mut read = Vec::new();
+    let reading = async {
+        while !String::from_utf8_lossy(&read).contains(text) {
+            let received = stream.read_buf(&mut read).await.unwrap();
+            assert!(received > 0, "ended before {text}");
+        }
+    };
+    // Over the whole text: the events are kept alive by a comment now and then.
+    let ended = timeout(Duration::from_secs(20), reading).await;
+    ended.unwrap_or_else(|_| panic!("no {text}"));
+    String::from_utf8(read).unwrap()
+}
+
+fn keep(file: &Path, certificate: &Certificate) {
+    let saved = json!({ "staging": false, "account": null, "certificate": certificate });
+    std::fs::write(file, saved.to_string()).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_certificate_is_obtained_served_then_used_again_after_a_restart() {
+    for table in [DESEC, DUCKDNS] {
+        let fake = Fake::start().await;
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("homebeat.db-https");
+        let config = config(table);
+
+        let running = run(&fake, &config, &file, &["192.0.2.7"]);
+        let https = running
+            .until("ready", |https| https.address.is_some())
+            .await;
+        let port = config.listen.port();
+        let address = format!("https://{}:{port}", config.name);
+        assert_eq!(https.address, Some(address));
+        assert!(https.expires.unwrap() > now() + 89 * DAY);
+        let mut page = running.get("/health").await;
+        assert!(read_until(&mut page, "ok").await.contains("200 OK"));
+        let serial = running.serial().await;
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        assert_eq!(*fake.challenge.lock().unwrap(), None);
+        running.stop().await;
+
+        let restarted = run(&fake, &config, &file, &["192.0.2.7"]);
+        assert_eq!(restarted.serial().await, serial);
+        sleep(Duration::from_millis(200)).await;
+        assert_eq!(fake.orders(), 1);
+        restarted.stop().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn desec_is_given_the_records_of_the_name_in_its_zone() {
+    let fake = Fake::start().await;
+    let config = config(DESEC);
+    let dns = Dns::new(&config, &fake.services(), client().unwrap());
+    dns.publish_address(Ipv4Addr::new(192, 0, 2, 7))
+        .await
+        .unwrap();
+    dns.publish_challenge("value").await.unwrap();
+    dns.remove_challenge("value").await.unwrap();
+    let records: Vec<Value> = fake
+        .changes()
+        .iter()
+        .map(|change| {
+            let records = change.strip_prefix("/api/v1/domains/example.org/rrsets/ ");
+            serde_json::from_str(records.unwrap()).unwrap()
+        })
+        .collect();
+    let challenge = "_acme-challenge.home";
+    assert_eq!(
+        records,
+        [
+            json!([{ "subname": "home", "type": "A", "ttl": 3600, "records": ["192.0.2.7"] }]),
+            json!([{ "subname": challenge, "type": "TXT", "ttl": 3600, "records": ["\"value\""] }]),
+            json!([{ "subname": challenge, "type": "TXT", "ttl": 3600, "records": [] }]),
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn duckdns_is_given_the_address_and_keeps_it_when_the_challenge_goes() {
+    let fake = Fake::start().await;
+    let config = config(DUCKDNS);
+    let dns = Dns::new(&config, &fake.services(), client().unwrap());
+    dns.publish_address(Ipv4Addr::new(192, 0, 2, 7))
+        .await
+        .unwrap();
+    dns.publish_challenge("value").await.unwrap();
+    dns.remove_challenge("value").await.unwrap();
+    let of = |change: &str| format!("domains=home&token={TOKEN}&{change}");
+    assert_eq!(
+        fake.changes(),
+        [
+            of("ip=192.0.2.7"),
+            of("txt=value"),
+            of("txt=value&clear=true")
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_old_certificate_is_replaced_while_a_page_stays_open() {
+    let fake = Fake::start().await;
+    fake.dns_refuses.store(true, Ordering::SeqCst);
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("https");
+    let config = config(DESEC);
+    keep(&file, &fake.certificate(&config.name, 61));
+
+    let running = run(&fake, &config, &file, &["192.0.2.7"]);
+    let old = running.serial().await;
+    let mut page = running.get("/api/status").await;
+    read_until(&mut page, "\"expires\"").await;
+
+    fake.dns_refuses.store(false, Ordering::SeqCst);
+    let renewed = running
+        .until("renewed", |https| {
+            https
+                .expires
+                .is_some_and(|expires| expires > now() + 89 * DAY)
+        })
+        .await;
+    // The order that failed has used the right to replace.
+    assert_eq!(fake.order.lock().unwrap().get("replaces"), None);
+    let start = Instant::now();
+    while running.serial().await == old {
+        assert!(start.elapsed().as_secs() < 20, "still the old one");
+        sleep(Duration::from_millis(5)).await;
+    }
+    running.ask(&mut page, "/api/status").await;
+    let expires = format!("\"expires\":{}", renewed.expires.unwrap());
+    read_until(&mut page, &expires).await;
+    running.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_certificate_is_renewed_when_letsencrypt_suggests_it() {
+    let fake = Fake::start().await;
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("https");
+    let config = config(DESEC);
+    let running = run(&fake, &config, &file, &["192.0.2.7"]);
+    running
+        .until("ready", |https| https.address.is_some())
+        .await;
+    sleep(Duration::from_millis(200)).await;
+    assert_eq!(fake.orders(), 1);
+    assert_eq!(fake.order.lock().unwrap().get("replaces"), None);
+
+    fake.suggested.store(now() - 60, Ordering::SeqCst);
+    let start = Instant::now();
+    while fake.orders() == 1 {
+        assert!(start.elapsed().as_secs() < 20, "never renewed");
+        sleep(Duration::from_millis(5)).await;
+    }
+    assert!(fake.order.lock().unwrap()["replaces"].is_string());
+    running.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_expired_certificate_is_served_but_its_address_is_not_given() {
+    let fake = Fake::start().await;
+    fake.dns_refuses.store(true, Ordering::SeqCst);
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("https");
+    let config = config(DESEC);
+    keep(&file, &fake.certificate(&config.name, 100));
+    let running = run(&fake, &config, &file, &["192.0.2.7"]);
+    let https = running
+        .until("failed", |https| https.failures.len() == 2)
+        .await;
+    assert_eq!(https.address, None);
+    assert!(https.expires.unwrap() < now());
+    let start = Instant::now();
+    while TcpStream::connect(config.listen).await.is_err() {
+        assert!(start.elapsed().as_secs() < 20, "never served");
+        sleep(Duration::from_millis(5)).await;
+    }
+    running.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failure_is_told_without_the_token_then_forgotten_once_it_works() {
+    for table in [DESEC, DUCKDNS] {
+        let fake = Fake::start().await;
+        fake.dns_refuses.store(true, Ordering::SeqCst);
+        let folder = tempfile::tempdir().unwrap();
+        let running = run(
+            &fake,
+            &config(table),
+            &folder.path().join("https"),
+            &["192.0.2.7"],
+        );
+        let https = running
+            .until("failed", |https| https.failures.len() == 2)
+            .await;
+        for step in [Step::Address, Step::Certificate] {
+            let failure = https.failures.iter().find(|failure| failure.step == step);
+            assert!(!failure.unwrap().message.contains(TOKEN), "{failure:?}");
+        }
+
+        fake.dns_refuses.store(false, Ordering::SeqCst);
+        fake.acme_refuses.store(true, Ordering::SeqCst);
+        running
+            .until("refused by Let's Encrypt", |https| {
+                let failures = &https.failures;
+                failures.len() == 1 && failures[0].message.contains("no TXT record found")
+            })
+            .await;
+
+        fake.acme_refuses.store(false, Ordering::SeqCst);
+        running
+            .until("ready", |https| {
+                https.address.is_some() && https.failures.is_empty()
+            })
+            .await;
+        running.stop().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_service_that_cannot_be_reached_is_told_without_the_token() {
+    for table in [DESEC, DUCKDNS] {
+        let fake = Fake::start().await;
+        let nobody = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", nobody.local_addr().unwrap());
+        drop(nobody);
+        let services = Services {
+            desec: url.clone(),
+            duckdns: url,
+            ..fake.services()
+        };
+        let dns = Dns::new(&config(table), &services, client().unwrap());
+        let error = dns.publish_challenge("value").await.unwrap_err();
+        assert!(error.message.contains("cannot be reached"), "{error:?}");
+        assert!(!error.message.contains(TOKEN), "{error:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_address_is_published_at_the_start_and_when_it_changes() {
+    let fake = Fake::start().await;
+    let folder = tempfile::tempdir().unwrap();
+    let running = run(
+        &fake,
+        &config(DUCKDNS),
+        &folder.path().join("https"),
+        &["192.0.2.7", "192.0.2.7", "192.0.2.8", "192.0.2.8"],
+    );
+    sleep(Duration::from_millis(500)).await;
+    let mut addresses = fake.changes();
+    addresses.retain(|change| change.contains("&ip="));
+    let of = |address| format!("domains=home&token={TOKEN}&ip={address}");
+    assert_eq!(addresses, [of("192.0.2.7"), of("192.0.2.8")]);
+    running.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn homebeat_stops_while_a_page_is_open() {
+    let fake = Fake::start().await;
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("https");
+    let running = run(&fake, &config(DESEC), &file, &["192.0.2.7"]);
+    let mut page = running.get("/api/events").await;
+    read_until(&mut page, "text/event-stream").await;
+    running.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_port_already_taken_is_told_until_it_is_free() {
+    let fake = Fake::start().await;
+    let folder = tempfile::tempdir().unwrap();
+    let config = config(DESEC);
+    let taken = std::net::TcpListener::bind(config.listen).unwrap();
+    let running = run(&fake, &config, &folder.path().join("https"), &["192.0.2.7"]);
+    let failed = |https: &Https| https.failures.iter().any(|f| f.step == Step::Listen);
+    running.until("told", failed).await;
+    drop(taken);
+    running.until("free", |https| !failed(https)).await;
+    running.stop().await;
+}
+
+#[test]
+fn attempts_are_further_and_further_apart() {
+    let services = Services::new(&config(DESEC));
+    let error = Error::new("");
+    let minutes = |failures| services.retry(failures, &error).as_secs() / 60;
+    assert_eq!(
+        [1, 2, 3, 4, 5, 9].map(minutes),
+        [1, 10, 100, 1440, 1440, 1440]
+    );
+    let asked = Error {
+        retry_after: Some(5 * MINUTE),
+        ..Error::new("")
+    };
+    assert_eq!(services.retry(1, &asked), 5 * MINUTE);
+    assert_eq!(services.retry(2, &asked), 10 * MINUTE);
+}
+
+#[tokio::test]
+async fn a_certificate_for_another_name_or_authority_is_left_out() {
+    let fake = Fake::start().await;
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("https");
+    let config = config(DESEC);
+    keep(&file, &fake.certificate(&config.name, 1));
+    assert!(Saved::load(&file, &config).certificate.is_some());
+
+    let other = config::Https {
+        name: "other.example.org".to_owned(),
+        ..config.clone()
+    };
+    assert!(Saved::load(&file, &other).certificate.is_none());
+    let staging = config::Https {
+        staging: true,
+        ..config.clone()
+    };
+    assert!(Saved::load(&file, &staging).certificate.is_none());
+    std::fs::write(&file, "broken").unwrap();
+    assert!(Saved::load(&file, &config).certificate.is_none());
+}

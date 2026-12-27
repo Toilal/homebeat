@@ -2,8 +2,11 @@
 import { computed } from 'vue'
 import { useTheme } from 'vuetify'
 
+import SecureAccess from '../components/SecureAccess.vue'
+import { useStatusStore } from '../stores/status'
 import { saveTheme, type Theme, THEMES } from '../theme'
 
+const status = useStatusStore()
 const theme = useTheme()
 const chosen = computed({
   get: () => (theme.isSystem.value ? 'system' : theme.name.value) as Theme,
@@ -27,4 +30,5 @@ const chosen = computed({
       </p>
     </v-card-text>
   </v-card>
+  <SecureAccess v-if="status.status" :https="status.status.https" class="mt-6" />
 </template>

@@ -198,6 +198,57 @@
           "failed"
         ]
       },
+      "Failure": {
+        "type": "object",
+        "required": [
+          "step",
+          "message",
+          "retry"
+        ],
+        "properties": {
+          "message": {
+            "type": "string"
+          },
+          "retry": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When homebeat tries again, in seconds since 1970"
+          },
+          "step": {
+            "$ref": "#/components/schemas/Step"
+          }
+        }
+      },
+      "Https": {
+        "type": "object",
+        "description": "The `https` address and what keeps it from working",
+        "required": [
+          "failures"
+        ],
+        "properties": {
+          "address": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The address to open, once it has a valid certificate"
+          },
+          "expires": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When the certificate ends, in seconds since 1970"
+          },
+          "failures": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Failure"
+            }
+          }
+        }
+      },
       "Kind": {
         "type": "string",
         "description": "What a device is, hence how to drive it.",
@@ -232,6 +283,17 @@
           "discovery": {
             "$ref": "#/components/schemas/Discovery"
           },
+          "https": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Https",
+                "description": "None when it is not configured"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "uptime_seconds": {
             "type": "integer",
             "format": "int64",
@@ -241,6 +303,14 @@
             "type": "string"
           }
         }
+      },
+      "Step": {
+        "type": "string",
+        "enum": [
+          "address",
+          "certificate",
+          "listen"
+        ]
       }
     }
   }
