@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { mdiCog, mdiHomeVariant, mdiRadar } from '@mdi/js'
 import { onMounted, onUnmounted } from 'vue'
-import { useDisplay } from 'vuetify'
+import { useDisplay, useTheme } from 'vuetify'
 
 import { follow } from './follow'
 import { useDevicesStore } from './stores/devices'
 import { useStatusStore } from './stores/status'
+import { onThemeSaved, savedTheme } from './theme'
 
 const PAGES = [
   { to: '/', title: 'Maison', icon: mdiHomeVariant },
@@ -17,14 +18,17 @@ const { xs: phone } = useDisplay()
 const status = useStatusStore()
 const devices = useDevicesStore()
 
-let stop = () => {}
+const theme = useTheme()
+
+let stops: (() => void)[] = []
 onMounted(() => {
-  stop = follow(() => {
+  const stopFollowing = follow(() => {
     status.load()
     devices.load()
   })
+  stops = [stopFollowing, onThemeSaved(() => theme.change(savedTheme()))]
 })
-onUnmounted(() => stop())
+onUnmounted(() => stops.forEach((stop) => stop()))
 </script>
 
 <template>
