@@ -20,7 +20,8 @@ cargo x build ui                         # needs Node 24 or later
 cargo run                                # http://localhost:8080
 ```
 
-The devices added are kept in `homebeat.db`, an SQLite database.
+The devices added are kept in `homebeat.db`, an SQLite database beside the configuration
+file, or where its `database` key says.
 
 Another configuration file can be given: `homebeat /etc/homebeat.toml`.
 

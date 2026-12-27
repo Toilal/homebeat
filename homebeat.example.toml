@@ -1,5 +1,6 @@
 # Copy to homebeat.toml, which git ignores: it will hold keys and passwords.
 listen = "0.0.0.0:8080"
 
-# Where the devices added to the home are kept, created at the first start.
+# Where the devices added to the home are kept, created at the first start. A relative path
+# starts from the folder of this file, which homebeat then has to be able to write to.
 database = "homebeat.db"
