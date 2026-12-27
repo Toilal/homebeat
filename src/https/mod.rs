@@ -3,6 +3,7 @@
 mod acme;
 mod certificate;
 mod dns;
+mod redirect;
 #[cfg(test)]
 mod tests;
 
@@ -35,6 +36,7 @@ pub use self::certificate::file;
 use self::{
     certificate::{Certificate, Saved},
     dns::Dns,
+    redirect::Redirect,
 };
 use crate::{
     config,
@@ -106,6 +108,8 @@ struct Services {
     certificate: Duration,
     /// Between two looks at the address of this machine.
     address: Duration,
+    /// For a connection to say what it wants.
+    opening: Duration,
 }
 
 impl Services {
@@ -128,6 +132,7 @@ impl Services {
             retries: [MINUTE, 10 * MINUTE, 100 * MINUTE, 24 * 60 * MINUTE],
             certificate: 12 * 60 * MINUTE,
             address: 5 * MINUTE,
+            opening: Duration::from_secs(10),
         }
     }
 
@@ -498,7 +503,9 @@ async fn serve(
 
     let handle = Handle::new();
     let server = async {
-        axum_server::from_tcp_rustls(listener, tls.clone())?
+        let acceptor = Redirect::new(tls.clone(), status.address.clone(), services.opening);
+        axum_server::from_tcp(listener)?
+            .acceptor(acceptor)
             .handle(handle.clone())
             .serve(app.into_make_service())
             .await
