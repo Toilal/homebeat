@@ -2,3 +2,9 @@
   --v-font-body: system-ui, sans-serif;
   --v-font-heading: system-ui, sans-serif;
 }
+
+/* For the names devices give themselves, which may hold no space. */
+.any-wrap {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}

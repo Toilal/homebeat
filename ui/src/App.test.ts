@@ -227,3 +227,23 @@ test('a browser that keeps nothing, or something else, has the default theme', a
   await pick('Sombre')
   expect(shownTheme()).toBe('dark')
 })
+
+test('the text of a device is never cut', async () => {
+  service.added = [{ ...plug, seen: false }]
+  await open('/')
+  const cut = /-line$|text-truncate|v-list-item-(sub)?title/
+  for (const element of app.findAll('li, li *')) {
+    expect(element.classes().filter((name) => cut.test(name))).toEqual([])
+  }
+})
+
+test.each(['ArrowDown', 'ArrowUp', 'Home', 'End'])('%s scrolls from a button', async (key) => {
+  service.added = [plug, { ...plug, id: 'plug 2' }]
+  await open('/')
+  const button = app.get<HTMLElement>('li button').element
+  button.focus()
+  const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+  button.dispatchEvent(event)
+  expect(event.defaultPrevented).toBe(false)
+  expect(document.activeElement).toBe(button)
+})
