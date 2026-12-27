@@ -14,6 +14,7 @@ It serves a web page and does not control any device yet. What it is meant for:
 
 ```sh
 cp homebeat.example.toml homebeat.toml   # optional, git ignores the copy
+(cd ui && npm ci && npm run build)       # needs Node 24 or later
 cargo run                                # http://localhost:8080
 ```
 
@@ -21,16 +22,33 @@ Another configuration file can be given: `homebeat /etc/homebeat.toml`.
 
 The page has no password: keep it on the local network.
 
-## Build it for the Pi 2
+## Work on the UI
 
-Compiled on a PC, never on the Pi. Rust brings all it takes:
+The UI is a Vue 3 application in `ui/`, with Pinia and vue-router. Beside `cargo run`:
 
 ```sh
+cd ui
+npm run dev                              # http://localhost:5173, reloads on change
+```
+
+The API is under `/api`. Its schema, `ui/openapi.json`, is generated from the Rust code,
+and the types of the UI from the schema. After a change to the API:
+
+```sh
+UPDATE_OPENAPI=1 cargo test
+```
+
+## Build it for the Pi 2
+
+Compiled on a PC, never on the Pi. Beside Node for the UI, Rust brings all it takes:
+
+```sh
+(cd ui && npm ci && npm run build)
 cargo pi
 scp target/armv7-unknown-linux-musleabihf/release/homebeat pi@PI_ADDRESS:
 ```
 
-The result is one static file for 32-bit ARM Linux (`uname -m` says `armv7l`).
+The result is one static file, UI included, for 32-bit ARM Linux (`uname -m` says `armv7l`).
 
 ## Check a change
 
@@ -38,4 +56,5 @@ The result is one static file for 32-bit ARM Linux (`uname -m` says `armv7l`).
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test
+(cd ui && npm run build && npm test)
 ```

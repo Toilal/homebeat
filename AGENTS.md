@@ -9,8 +9,12 @@
 - **Secrets** live in `homebeat.toml`, ignored by git. `homebeat.example.toml` documents
   every key, with no real value.
 - **Never cut the power of a running machine**: the NAS shuts itself down first.
-- Before committing: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
-  `cargo test`, `cargo pi`.
+- **UI**: Vue 3, Pinia and vue-router in `ui/`, embedded in the binary: Node never runs on
+  the Pi. Its texts are in French.
+- **API**: under `/api`, declared with `utoipa`. After a change to it, run
+  `UPDATE_OPENAPI=1 cargo test`, which rewrites `ui/openapi.json`; never edit it by hand.
+- Before committing: `npm run build` and `npm test` in `ui/`, then `cargo fmt --check`,
+  `cargo clippy --all-targets -- -D warnings`, `cargo test`, `cargo pi`.
 - Commit messages follow Conventional Commits.
 
 Decisions taken on this repository's issues are in `.pacenotes/decisions/`, one file each: read those about what you change, and ask before going against one. <!-- pacenotes:decisions -->

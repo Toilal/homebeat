@@ -1,4 +1,6 @@
+mod api;
 mod config;
+mod ui;
 mod web;
 
 use std::{env, io, path::PathBuf};

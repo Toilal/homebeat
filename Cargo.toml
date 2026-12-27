@@ -8,9 +8,12 @@ publish = false
 
 [dependencies]
 axum = "0.8.9"
+rust-embed = { version = "8.14.0", features = ["mime-guess"] }
 serde = { version = "1.0.230", features = ["derive"] }
 tokio = { version = "1.55.0", features = ["macros", "net", "rt-multi-thread", "signal"] }
 toml = "1.2.3"
+utoipa = "6.0.0"
+utoipa-axum = "0.3.0"
 
 [dev-dependencies]
 tower = { version = "0.5.3", features = ["util"] }
