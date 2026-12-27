@@ -894,6 +894,14 @@ async fn a_connection_that_says_nothing_is_closed_and_holds_up_no_other() {
     assert_eq!((nothing.as_str(), unfinished.as_str()), ("", ""));
     assert!(started.elapsed() >= Duration::from_secs(2));
     assert!(page < Duration::from_secs(2), "{page:?}");
+
+    let mut late = TcpStream::connect(running.config.listen).await.unwrap();
+    let started = Instant::now();
+    sleep(Duration::from_millis(1500)).await;
+    late.write_all(b"G").await.unwrap();
+    assert_eq!(late.read(&mut [0]).await.unwrap(), 0);
+    let open = started.elapsed();
+    assert!(open < Duration::from_secs(3), "{open:?}");
     running.stop().await;
 }
 
