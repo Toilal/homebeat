@@ -8,3 +8,4 @@ CLAUDE.local.md
 /ui/node_modules/
 /ui/dist/
 /ui/src/api/generated.ts
+/homebeat.db*

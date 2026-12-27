@@ -7,7 +7,7 @@ beforeEach(() => setActivePinia(createPinia()))
 afterEach(() => vi.unstubAllGlobals())
 
 test('keeps the status of the service', async () => {
-  const data = { version: '1.2.3', uptime_seconds: 4 }
+  const data = { version: '1.2.3', uptime_seconds: 4, discovery: 'running' }
   vi.stubGlobal('fetch', async () => Response.json(data))
   const store = useStatusStore()
   await store.load()

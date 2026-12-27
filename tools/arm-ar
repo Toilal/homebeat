@@ -1,0 +1,2 @@
+#!/bin/sh
+exec uvx --quiet --from ziglang==0.17.1 python-zig ar "$@"

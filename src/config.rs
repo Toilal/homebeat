@@ -1,17 +1,23 @@
-use std::{fs, io, net::SocketAddr, path::Path};
+use std::{
+    fs, io,
+    net::SocketAddr,
+    path::{Path, PathBuf},
+};
 
 use serde::Deserialize;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub listen: SocketAddr,
+    pub database: PathBuf,
 }
 
 impl Default for Config {
     fn default() -> Self {
         Self {
             listen: SocketAddr::from(([0, 0, 0, 0], 8080)),
+            database: PathBuf::from("homebeat.db"),
         }
     }
 }
@@ -34,7 +40,7 @@ mod tests {
     #[test]
     fn the_example_is_valid() {
         let config: Config = toml::from_str(include_str!("../homebeat.example.toml")).unwrap();
-        assert_eq!(config.listen, Config::default().listen);
+        assert_eq!(config, Config::default());
     }
 
     #[test]

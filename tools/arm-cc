@@ -1,0 +1,11 @@
+#!/bin/sh
+# The C compiler of the Pi build, for the C that SQLite is written in. The cc crate gives
+# Rust's names of the target, which zig does not know.
+for arg in "$@"; do
+  shift
+  case "$arg" in
+    --target=* | -march=* | -mfpu=* | -mfloat-abi=*) ;;
+    *) set -- "$@" "$arg" ;;
+  esac
+done
+exec uvx --quiet --from ziglang==0.17.1 python-zig cc -target arm-linux-musleabihf -mcpu=cortex_a7 "$@"

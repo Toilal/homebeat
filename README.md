@@ -3,7 +3,9 @@
 A tiny home automation service, written for one home and light enough for a Raspberry
 Pi 2. Everything stays on the local network: no cloud, no account.
 
-It serves a web page and does not control any device yet. What it is meant for:
+It finds the devices that announce themselves on the network (mDNS), and keeps those you
+add to your home: plugs, lights and others. It does not control them yet. What it is meant
+for:
 
 - **Shelly plugs** (Plug M Gen3): switch them, read their consumption;
 - **Philips Hue**: drive the lights through the bridge's local API;
@@ -17,6 +19,8 @@ cp homebeat.example.toml homebeat.toml   # optional, git ignores the copy
 cargo x build ui                         # needs Node 24 or later
 cargo run                                # http://localhost:8080
 ```
+
+The devices added are kept in `homebeat.db`, an SQLite database.
 
 Another configuration file can be given: `homebeat /etc/homebeat.toml`.
 
@@ -43,7 +47,8 @@ the UI from the schema, by orval.
 
 ## Build it for the Pi 2
 
-Compiled on a PC, never on the Pi. Beside Node for the UI, Rust brings all it takes:
+Compiled on a PC, never on the Pi. Beside Node for the UI, it takes
+[uv](https://docs.astral.sh/uv/), which fetches `zig` to compile SQLite for ARM:
 
 ```sh
 cargo x build

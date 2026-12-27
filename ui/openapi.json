@@ -5,13 +5,111 @@
     "version": "1"
   },
   "paths": {
+    "/api/devices": {
+      "get": {
+        "summary": "The devices added to the home",
+        "operationId": "devices",
+        "responses": {
+          "200": {
+            "description": "Those not seen now included",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Device"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Adds a discovered device to the home",
+        "operationId": "add_device",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewDevice"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The added device",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Device"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "It is not discovered"
+          },
+          "409": {
+            "description": "It is already added"
+          }
+        }
+      }
+    },
+    "/api/devices/{id}": {
+      "delete": {
+        "summary": "Removes a device from the home",
+        "operationId": "remove_device",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "It is removed"
+          },
+          "404": {
+            "description": "It is not added"
+          }
+        }
+      }
+    },
+    "/api/discovered": {
+      "get": {
+        "summary": "The devices seen now and not added",
+        "operationId": "discovered",
+        "responses": {
+          "200": {
+            "description": "Those that can be added",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Device"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/status": {
       "get": {
         "summary": "The running service",
         "operationId": "status",
         "responses": {
           "200": {
-            "description": "Its version and uptime",
+            "description": "Its version, uptime and state",
             "content": {
               "application/json": {
                 "schema": {
@@ -26,13 +124,114 @@
   },
   "components": {
     "schemas": {
+      "Category": {
+        "type": "string",
+        "description": "Where a device is shown.",
+        "enum": [
+          "plug",
+          "light",
+          "other"
+        ]
+      },
+      "Device": {
+        "type": "object",
+        "required": [
+          "id",
+          "category",
+          "kind",
+          "name",
+          "model",
+          "address",
+          "port",
+          "seen",
+          "last_seen"
+        ],
+        "properties": {
+          "address": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "category": {
+            "$ref": "#/components/schemas/Category"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/Kind"
+          },
+          "last_seen": {
+            "type": "integer",
+            "format": "int64",
+            "description": "In seconds since 1970"
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "port": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "seen": {
+            "type": "boolean",
+            "description": "Whether it announces itself now"
+          }
+        }
+      },
+      "Discovery": {
+        "type": "string",
+        "enum": [
+          "searching",
+          "running",
+          "failed"
+        ]
+      },
+      "Kind": {
+        "type": "string",
+        "description": "What a device is, hence how to drive it.",
+        "enum": [
+          "shelly_plug",
+          "hue_bridge",
+          "file_server",
+          "kodi",
+          "unknown"
+        ]
+      },
+      "NewDevice": {
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The `id` of a discovered device"
+          }
+        }
+      },
       "Status": {
         "type": "object",
         "required": [
           "version",
-          "uptime_seconds"
+          "uptime_seconds",
+          "discovery"
         ],
         "properties": {
+          "discovery": {
+            "$ref": "#/components/schemas/Discovery"
+          },
           "uptime_seconds": {
             "type": "integer",
             "format": "int64",
