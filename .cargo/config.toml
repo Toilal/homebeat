@@ -1,4 +1,4 @@
-# rust-lld ships with Rust, and zig compiles the C of SQLite: no ARM toolchain to install.
+# rust-lld ships with Rust, and zig compiles the C of SQLite and ring: no ARM toolchain to install.
 [target.armv7-unknown-linux-musleabihf]
 linker = "rust-lld"
 
