@@ -1,0 +1,28 @@
+const KEY = 'theme'
+
+/** `system` is Vuetify's name for the theme that follows the system. */
+export const THEMES = [
+  { value: 'system', title: 'Par défaut' },
+  { value: 'light', title: 'Clair' },
+  { value: 'dark', title: 'Sombre' },
+] as const
+
+export type Theme = (typeof THEMES)[number]['value']
+
+export function savedTheme(): Theme {
+  try {
+    const saved = localStorage.getItem(KEY)
+    return THEMES.find(({ value }) => value === saved)?.value ?? 'system'
+  } catch {
+    // The browser may refuse to keep anything.
+    return 'system'
+  }
+}
+
+export function saveTheme(theme: Theme) {
+  try {
+    localStorage.setItem(KEY, theme)
+  } catch {
+    // The theme then holds until the page is closed.
+  }
+}

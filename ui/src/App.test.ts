@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type { Device, Discovery } from './api/generated'
 import App from './App.vue'
 import { router } from './router'
+import { newVuetify } from './vuetify'
 
 const plug: Device = {
   id: 'plug 1',
@@ -21,9 +22,28 @@ const plug: Device = {
 let service: { added: Device[]; discovered: Device[]; discovery: Discovery; broken: boolean }
 let tellChange: () => void
 let app: ReturnType<typeof mount>
+let setSystem: (dark: boolean) => void
 
 beforeEach(() => {
   service = { added: [], discovered: [], discovery: 'running', broken: false }
+  localStorage.clear()
+  const system = Object.assign(new EventTarget(), { matches: false })
+  setSystem = (dark) => {
+    system.matches = dark
+    system.dispatchEvent(new Event('change'))
+  }
+  vi.stubGlobal('matchMedia', (query: string) =>
+    query.includes('color-scheme') ? system : Object.assign(new EventTarget(), { matches: false }),
+  )
+  vi.stubGlobal('visualViewport', new EventTarget())
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  )
   vi.stubGlobal(
     'EventSource',
     class {
@@ -59,13 +79,16 @@ afterEach(() => {
 
 async function open(path: string) {
   await router.push(path)
-  app = mount(App, { global: { plugins: [createPinia(), router] } })
+  app = mount(App, {
+    attachTo: document.body,
+    global: { plugins: [createPinia(), router, newVuetify()] },
+  })
   await flushPromises()
 }
 
 async function click(label: string) {
-  const button = app.findAll('button').find((button) => button.text() === label)
-  await button!.trigger('click')
+  const buttons = [...document.querySelectorAll('button')].reverse()
+  buttons.find((button) => button.textContent.trim() === label)!.click()
   await flushPromises()
 }
 
@@ -128,4 +151,79 @@ test('adding that fails is told', async () => {
   await open('/decouverte')
   await click('Ajouter')
   expect(app.get('[role=alert]').text()).toBe('Prise 1 n’a pas pu être ajouté.')
+})
+
+test('a page that is loading, or whose service does not answer, says so', async () => {
+  vi.stubGlobal('fetch', () => new Promise(() => {}))
+  await open('/')
+  expect(app.get('main').text()).toContain('Chargement…')
+  app.unmount()
+  vi.stubGlobal('fetch', () => Promise.reject(new Error()))
+  await open('/')
+  expect(app.get('footer [role=alert]').text()).toBe('Le service ne répond pas.')
+})
+
+const shownTheme = () => /color-scheme: (\w+)/.exec(document.head.textContent)![1]
+const themes = () =>
+  app.findAll<HTMLInputElement>('input[type=radio]').map((radio) => radio.element.checked)
+
+async function pick(title: string) {
+  const labels = app.findAll('label')
+  const label = labels.find((label) => label.text() === title)!
+  await app.get(`[id="${label.attributes('for')}"]`).setValue(true)
+  await flushPromises()
+}
+
+test('the theme follows the system by default', async () => {
+  await open('/')
+  expect(shownTheme()).toBe('light')
+  setSystem(true)
+  await flushPromises()
+  expect(shownTheme()).toBe('dark')
+  await router.push(app.get('nav a[href="/parametres"]').attributes('href')!)
+  await flushPromises()
+  expect(themes()).toEqual([true, false, false])
+})
+
+test('the theme picked holds on every page and after a reload', async () => {
+  await open('/parametres')
+  await pick('Sombre')
+  expect(shownTheme()).toBe('dark')
+  await router.push('/')
+  await flushPromises()
+  expect(shownTheme()).toBe('dark')
+  app.unmount()
+  await open('/parametres')
+  expect(shownTheme()).toBe('dark')
+  expect(themes()).toEqual([false, false, true])
+  await pick('Clair')
+  setSystem(true)
+  await flushPromises()
+  expect(shownTheme()).toBe('light')
+})
+
+test('going back to the default theme follows the system again', async () => {
+  localStorage.setItem('theme', 'light')
+  setSystem(true)
+  await open('/parametres')
+  expect(shownTheme()).toBe('light')
+  await pick('Par défaut')
+  expect(shownTheme()).toBe('dark')
+  setSystem(false)
+  await flushPromises()
+  expect(shownTheme()).toBe('light')
+})
+
+test('a browser that keeps nothing, or something else, has the default theme', async () => {
+  localStorage.setItem('theme', 'purple')
+  await open('/parametres')
+  expect(themes()).toEqual([true, false, false])
+  app.unmount()
+  const refuse = () => {
+    throw new Error('refused')
+  }
+  vi.stubGlobal('localStorage', { getItem: refuse, setItem: refuse, clear() {} })
+  await open('/parametres')
+  await pick('Sombre')
+  expect(shownTheme()).toBe('dark')
 })

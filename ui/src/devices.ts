@@ -1,10 +1,26 @@
-import type { Category, Device } from './api/generated'
+import {
+  mdiDevices,
+  mdiKodi,
+  mdiLightbulbGroup,
+  mdiNas,
+  mdiPowerSocketFr,
+} from '@mdi/js'
+
+import type { Category, Device, Kind } from './api/generated'
 
 export const SECTIONS: { category: Category; title: string }[] = [
   { category: 'plug', title: 'Prises' },
   { category: 'light', title: 'Éclairages' },
   { category: 'other', title: 'Autres appareils' },
 ]
+
+export const ICONS: Record<Kind, string> = {
+  shelly_plug: mdiPowerSocketFr,
+  hue_bridge: mdiLightbulbGroup,
+  file_server: mdiNas,
+  kodi: mdiKodi,
+  unknown: mdiDevices,
+}
 
 /** The sections that hold a device, in their order. */
 export function sections(devices: Device[]) {
