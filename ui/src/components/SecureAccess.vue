@@ -42,7 +42,9 @@ const FAILURES: Record<Step, string> = {
           class="mt-4"
         >
           <p>{{ FAILURES[failure.step] }}</p>
-          <p class="text-body-medium">{{ failure.message }}</p>
+          <p class="text-body-medium">
+            Détail technique : <span lang="en">{{ failure.message }}</span>
+          </p>
           <p class="text-body-medium">
             Nouvel essai le {{ dateTime(failure.retry) }}.
           </p>
