@@ -431,6 +431,7 @@ async fn a_certificate_is_obtained_served_then_used_again_after_a_restart() {
         assert!(https.expires.unwrap() > now() + 89 * DAY);
         let mut page = running.get("/health").await;
         assert!(read_until(&mut page, "ok").await.contains("200 OK"));
+        running.until_kept(&file).await;
         let serial = running.serial().await;
         let mode = std::fs::metadata(&file).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
