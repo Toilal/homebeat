@@ -1,10 +1,19 @@
 <script setup lang="ts">
+import { mdiCog, mdiHomeVariant, mdiRadar } from '@mdi/js'
 import { onMounted, onUnmounted } from 'vue'
+import { useDisplay } from 'vuetify'
 
 import { follow } from './follow'
 import { useDevicesStore } from './stores/devices'
 import { useStatusStore } from './stores/status'
 
+const PAGES = [
+  { to: '/', title: 'Maison', icon: mdiHomeVariant },
+  { to: '/decouverte', title: 'Découverte', icon: mdiRadar },
+  { to: '/parametres', title: 'Paramètres', icon: mdiCog },
+]
+
+const { xs: phone } = useDisplay()
 const status = useStatusStore()
 const devices = useDevicesStore()
 
@@ -19,19 +28,45 @@ onUnmounted(() => stop())
 </script>
 
 <template>
-  <header>
-    <RouterLink to="/">homebeat</RouterLink>
-    <nav>
-      <RouterLink to="/">Maison</RouterLink>
-      <RouterLink to="/decouverte">Découverte</RouterLink>
-    </nav>
-  </header>
-  <main>
-    <p v-if="devices.error" role="alert">{{ devices.error }}</p>
-    <RouterView />
-  </main>
-  <footer>
-    <span v-if="status.unreachable" role="alert">Le service ne répond pas.</span>
-    <span v-else-if="status.status">Version {{ status.status.version }}</span>
-  </footer>
+  <v-app>
+    <v-app-bar flat border="b">
+      <v-app-bar-title>
+        <RouterLink to="/" class="text-primary font-weight-bold text-decoration-none">
+          homebeat
+        </RouterLink>
+      </v-app-bar-title>
+      <nav v-if="!phone" class="d-flex ga-1 me-2">
+        <v-btn
+          v-for="page in PAGES"
+          :key="page.to"
+          :to="page.to"
+          :text="page.title"
+          :prepend-icon="page.icon"
+          color="primary"
+        />
+      </nav>
+    </v-app-bar>
+    <v-bottom-navigation v-if="phone" tag="nav" grow color="primary">
+      <v-btn v-for="page in PAGES" :key="page.to" :to="page.to">
+        <v-icon :icon="page.icon" />
+        <span>{{ page.title }}</span>
+      </v-btn>
+    </v-bottom-navigation>
+    <v-main>
+      <v-container max-width="800">
+        <v-alert v-if="devices.error" type="error" variant="tonal" class="mb-4">
+          {{ devices.error }}
+        </v-alert>
+        <RouterView />
+        <footer class="mt-8 text-body-small">
+          <v-alert v-if="status.unreachable" type="error" variant="tonal">
+            Le service ne répond pas.
+          </v-alert>
+          <span v-else-if="status.status" class="text-medium-emphasis">
+            Version {{ status.status.version }}
+          </span>
+        </footer>
+      </v-container>
+    </v-main>
+  </v-app>
 </template>

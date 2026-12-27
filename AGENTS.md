@@ -9,8 +9,10 @@
 - **Secrets** live in `homebeat.toml`, ignored by git. `homebeat.example.toml` documents
   every key, with no real value.
 - **Never cut the power of a running machine**: the NAS shuts itself down first.
-- **UI**: Vue 3, Pinia and vue-router in `ui/`, embedded in the binary: Node never runs on
-  the Pi. Its texts are in French.
+- **UI**: Vue 3, Vuetify, Pinia and vue-router in `ui/`, embedded in the binary: Node never
+  runs on the Pi. Its texts are in French. It loads nothing from the internet: icons are
+  imported one by one from `@mdi/js`, the font is the system's. Check it in light and dark,
+  and 360 px wide.
 - **API**: under `/api`, declared with `utoipa`. After a change to it, run
   `cargo x generate`, which rewrites `ui/openapi.json`; never edit it by hand.
   The UI calls the API through the client orval generates from it, never `fetch`:

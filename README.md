@@ -42,7 +42,7 @@ cargo x                                  # lists the commands
 `cargo x dev` follows changes: the page reloads by itself, the API is rebuilt and restarted,
 and the UI's client is generated again when the API changes.
 
-The UI is a Vue 3 application in `ui/`, with Pinia and vue-router. The API is under
+The UI is a Vue 3 application in `ui/`, with Vuetify, Pinia and vue-router. The API is under
 `/api`: its schema, `ui/openapi.json`, is generated from the Rust code, and the client of
 the UI from the schema, by orval.
 
