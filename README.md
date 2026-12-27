@@ -62,8 +62,9 @@ To know:
 
 ## Install it on a phone
 
-From its `https` address only. homebeat then has its icon among the applications, and opens in a
-window of its own:
+Open its `https` address on the phone: the settings page, « Paramètres », shows a QR code of it to
+scan. Installed from there, homebeat has its icon among the applications, and opens in a window
+of its own:
 
 - **Android**, in Chrome: the menu, then « Installer l'application ».
 - **iPhone**, in Safari: the share button, then « Sur l'écran d'accueil ».
