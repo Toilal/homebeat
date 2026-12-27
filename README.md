@@ -30,11 +30,12 @@ The page has no password: keep it on the local network.
 cargo x dev                              # the API and the UI, http://localhost:5173
 cargo x dev api                          # or one of them: api, ui
 cargo x check                            # every check, or one side: rust, ui
-cargo x generate                         # after a change to the API
+cargo x generate                         # after a change to the API, without `cargo x dev`
 cargo x                                  # lists the commands
 ```
 
-The UI reloads on change. A change to the Rust code needs `cargo x dev` restarted.
+`cargo x dev` follows changes: the page reloads by itself, the API is rebuilt and restarted,
+and the UI's client is generated again when the API changes.
 
 The UI is a Vue 3 application in `ui/`, with Pinia and vue-router. The API is under
 `/api`: its schema, `ui/openapi.json`, is generated from the Rust code, and the client of
