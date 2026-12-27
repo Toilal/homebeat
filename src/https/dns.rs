@@ -108,8 +108,9 @@ impl Dns {
             StatusCode::NOT_FOUND => format!("deSEC has no domain {zone} in this account"),
             StatusCode::TOO_MANY_REQUESTS => "deSEC asks to wait".to_owned(),
             _ => {
-                let answer: String = String::from_utf8_lossy(&body).chars().take(200).collect();
-                self.redact(&format!("deSEC answers {status}: {answer}"))
+                let answer = self.redact(&String::from_utf8_lossy(&body));
+                let answer: String = answer.chars().take(200).collect();
+                format!("deSEC answers {status}: {answer}")
             }
         };
         Err(Error {

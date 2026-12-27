@@ -231,8 +231,9 @@ async fn answer(State(fake): State<Arc<Fake>>, request: Request) -> Response {
         assert_eq!(head.headers["authorization"], format!("Token {TOKEN}"));
         changes.push(format!("{path} {text}"));
         if refused {
-            // Repeats the token, as a service that fails might.
-            return (StatusCode::BAD_REQUEST, format!("not {TOKEN}")).into_response();
+            // Repeats the token, as a service that fails might, some of it past what is told.
+            let answer = format!("not {TOKEN}{}{TOKEN}", ".".repeat(180));
+            return (StatusCode::BAD_REQUEST, answer).into_response();
         }
         let record = &serde_json::from_str::<Value>(&text).unwrap()[0];
         if record["type"] == "TXT" {
@@ -728,7 +729,10 @@ async fn a_failure_is_told_without_the_token_then_forgotten_once_it_works() {
             .await;
         for step in [Step::Address, Step::Certificate] {
             let failure = https.failures.iter().find(|failure| failure.step == step);
-            assert!(!failure.unwrap().message.contains(TOKEN), "{failure:?}");
+            assert!(
+                !failure.unwrap().message.contains(&TOKEN[..4]),
+                "{failure:?}"
+            );
         }
 
         fake.dns_refuses.store(false, Ordering::SeqCst);
