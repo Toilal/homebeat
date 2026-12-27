@@ -1,6 +1,6 @@
 #!/bin/sh
-# The C compiler of the Pi build, for the C that SQLite is written in. The cc crate gives
-# Rust's names of the target, which zig does not know.
+# The C compiler of the Pi build, for the C of SQLite and ring. The cc crate gives Rust's
+# names of the target, which zig does not know.
 for arg in "$@"; do
   shift
   case "$arg" in
