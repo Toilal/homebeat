@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { mdiCog, mdiHomeVariant, mdiRadar } from '@mdi/js'
-import { onMounted, onUnmounted } from 'vue'
+import { onMounted, onUnmounted, watchEffect } from 'vue'
 import { useDisplay, useTheme } from 'vuetify'
 
 import { follow } from './follow'
 import { useDevicesStore } from './stores/devices'
 import { useStatusStore } from './stores/status'
-import { onThemeSaved, savedTheme } from './theme'
+import { colourPhoneBar, onThemeSaved, savedTheme } from './theme'
 
 const PAGES = [
   { to: '/', title: 'Maison', icon: mdiHomeVariant },
@@ -19,6 +19,7 @@ const status = useStatusStore()
 const devices = useDevicesStore()
 
 const theme = useTheme()
+watchEffect(() => colourPhoneBar(String(theme.current.value.colors.surface)))
 
 let stops: (() => void)[] = []
 onMounted(() => {
@@ -58,15 +59,15 @@ onUnmounted(() => stops.forEach((stop) => stop()))
     </v-bottom-navigation>
     <v-main>
       <v-container max-width="800">
+        <v-alert v-if="status.unreachable" type="error" variant="tonal" class="mb-4">
+          Le service ne répond pas.
+        </v-alert>
         <v-alert v-if="devices.error" type="error" variant="tonal" class="any-wrap mb-4">
           {{ devices.error }}
         </v-alert>
         <RouterView />
         <footer class="mt-8 text-body-small">
-          <v-alert v-if="status.unreachable" type="error" variant="tonal">
-            Le service ne répond pas.
-          </v-alert>
-          <span v-else-if="status.status" class="text-medium-emphasis">
+          <span v-if="status.status && !status.unreachable" class="text-medium-emphasis">
             Version {{ status.status.version }}
           </span>
         </footer>

@@ -2,16 +2,24 @@
 <html lang="fr">
   <head>
     <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width">
+    <meta name="viewport" content="width=device-width, viewport-fit=cover">
     <meta name="color-scheme" content="light dark">
+    <meta name="theme-color" content="#ffffff">
+    <link rel="manifest" href="/manifest.webmanifest">
+    <link rel="icon" href="/icon.svg" type="image/svg+xml">
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png">
     <script>
       // Before the first paint, which would otherwise be in the colours of the system.
+      let theme
       try {
-        const theme = localStorage.getItem('theme')
+        theme = localStorage.getItem('theme')
         if (theme === 'light' || theme === 'dark') {
           document.querySelector('meta[name=color-scheme]').content = theme
         }
       } catch {}
+      if (theme === 'dark' || (theme !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches)) {
+        document.querySelector('meta[name=theme-color]').content = '#1a2121'
+      }
     </script>
     <title>homebeat</title>
   </head>

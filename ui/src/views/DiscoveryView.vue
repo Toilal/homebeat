@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import DeviceSections from '../components/DeviceSections.vue'
+import WaitingText from '../components/WaitingText.vue'
 import { useDevicesStore } from '../stores/devices'
 import { useStatusStore } from '../stores/status'
 
@@ -22,9 +23,9 @@ const status = useStatusStore()
       Ajouter
     </v-btn>
   </DeviceSections>
-  <div v-else-if="!store.loaded || status.status?.discovery === 'searching'">
-    <p class="mb-2">Recherche des appareils…</p>
-    <v-progress-linear indeterminate color="primary" rounded aria-label="Recherche" />
-  </div>
+  <WaitingText
+    v-else-if="!store.loaded || status.status?.discovery === 'searching'"
+    text="Recherche des appareils"
+  />
   <p v-else-if="status.status?.discovery === 'running'">Aucun nouvel appareil trouvé.</p>
 </template>

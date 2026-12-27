@@ -3,6 +3,7 @@ import { mdiHomeVariant } from '@mdi/js'
 
 import DeviceSections from '../components/DeviceSections.vue'
 import RemoveButton from '../components/RemoveButton.vue'
+import WaitingText from '../components/WaitingText.vue'
 import { useDevicesStore } from '../stores/devices'
 
 const store = useDevicesStore()
@@ -10,10 +11,7 @@ const store = useDevicesStore()
 
 <template>
   <h1 class="text-headline-medium mb-4">Maison</h1>
-  <div v-if="!store.loaded">
-    <p class="mb-2">Chargement…</p>
-    <v-progress-linear indeterminate color="primary" rounded aria-label="Chargement" />
-  </div>
+  <WaitingText v-if="!store.loaded" text="Chargement" />
   <v-empty-state
     v-else-if="store.added.length === 0"
     :icon="mdiHomeVariant"

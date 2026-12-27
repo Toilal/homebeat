@@ -160,7 +160,7 @@ test('a page that is loading, or whose service does not answer, says so', async 
   app.unmount()
   vi.stubGlobal('fetch', () => Promise.reject(new Error()))
   await open('/')
-  expect(app.get('footer [role=alert]').text()).toBe('Le service ne répond pas.')
+  expect(app.get('[role=alert]').text()).toBe('Le service ne répond pas.')
 })
 
 const shownTheme = () => /color-scheme: (\w+)/.exec(document.head.textContent)![1]
@@ -296,4 +296,33 @@ test('the settings tell that the certificate has expired', async () => {
   await open('/parametres')
   expect(secure().text()).toContain('Certificat expiré le')
   expect(secure().find('a').exists()).toBe(false)
+})
+
+test('the bar of the phone follows the theme picked, else that of the system', async () => {
+  document.head.innerHTML = '<meta name="theme-color">'
+  const bar = () => document.querySelector<HTMLMetaElement>('meta[name=theme-color]')!.content
+  await open('/parametres')
+  expect(bar()).toBe('#ffffff')
+  setSystem(true)
+  await flushPromises()
+  expect(bar()).toBe('#1a2121')
+  await app.get('input[value=light]').setValue()
+  await flushPromises()
+  expect(bar()).toBe('#ffffff')
+  await app.get('input[value=dark]').setValue()
+  await flushPromises()
+  expect(bar()).toBe('#1a2121')
+})
+
+test('a service that does not answer is told, and nothing seems to load', async () => {
+  vi.stubGlobal('fetch', async () => {
+    throw new TypeError('network')
+  })
+  for (const path of ['/', '/decouverte']) {
+    await open(path)
+    expect(app.get('main').text()).toContain('Le service ne répond pas.')
+    expect(app.find('[role=progressbar]').exists()).toBe(false)
+    app.unmount()
+  }
+  await open('/')
 })

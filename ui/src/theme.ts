@@ -27,6 +27,11 @@ export function saveTheme(theme: Theme) {
   }
 }
 
+/** The bar of the phone goes on from that of the application. */
+export function colourPhoneBar(colour: string) {
+  document.querySelector<HTMLMetaElement>('meta[name=theme-color]')?.setAttribute('content', colour)
+}
+
 /** Tells when another tab saves a theme, until the function returned is called. */
 export function onThemeSaved(changed: () => void) {
   window.addEventListener('storage', changed)

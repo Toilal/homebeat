@@ -60,6 +60,16 @@ To know:
 - The Pi needs the `ca-certificates` package, which Raspberry Pi OS has.
 - The certificate and its key are in `homebeat.db-https`, beside the database.
 
+## Install it on a phone
+
+From its `https` address only. homebeat then has its icon among the applications, and opens in a
+window of its own:
+
+- **Android**, in Chrome: the menu, then « Installer l'application ».
+- **iPhone**, in Safari: the share button, then « Sur l'écran d'accueil ».
+
+Away from home, it opens and says that the service does not answer.
+
 ## Develop
 
 `cargo x` gathers the development tools, and installs the packages of the UI when needed:
