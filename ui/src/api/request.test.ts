@@ -22,3 +22,18 @@ test.each([404, 500])('throws on a %i', async (status) => {
   answer('broken', status)
   await expect(request('/api/x')).rejects.toMatchObject({ status, body: 'broken' })
 })
+
+test('gives up on a service that never answers', async () => {
+  const never = (_url: string, { signal }: RequestInit) =>
+    new Promise((_resolve, reject) =>
+      signal!.addEventListener('abort', () => reject(signal!.reason)),
+    )
+  vi.stubGlobal('fetch', never)
+  const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => {
+    const stop = new AbortController()
+    queueMicrotask(() => stop.abort('late'))
+    return stop.signal
+  })
+  await expect(request('/api/x')).rejects.toBe('late')
+  timeout.mockRestore()
+})
