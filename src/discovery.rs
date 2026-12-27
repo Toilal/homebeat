@@ -214,7 +214,11 @@ fn device(host: String, services: &[&Service]) -> Found {
     } else if let Some(share) = find("_smb._tcp") {
         found(Category::Other, Kind::FileServer, share, described())
     } else {
-        let cast = find("_googlecast._tcp");
+        // The speaker that leads a group announces the group too.
+        let cast = services.iter().find(|service| {
+            service.service_type == "_googlecast._tcp"
+                && service.property("md").as_deref() != Some("Google Cast Group")
+        });
         let airplay = find("_airplay._tcp");
         let name = cast
             .and_then(|cast| cast.property("fn"))
@@ -427,6 +431,27 @@ mod tests {
             (bare.id.as_str(), bare.name.as_str()),
             ("printer", "Printer")
         );
+    }
+
+    #[test]
+    fn a_speaker_that_leads_a_group_keeps_its_own_name() {
+        let cast = |instance: &str, name: &str, model: &str| {
+            let properties = &[("fn", name), ("md", model)];
+            service("_googlecast._tcp", instance, "speaker", 8009, properties)
+        };
+        let group = || cast("Google-Cast-Group-1", "Everywhere", "Google Cast Group");
+        let speaker = || cast("Google-Home-1", "Cuisine", "Google Home");
+        for services in [
+            vec![group(), speaker()],
+            vec![speaker(), group()],
+            vec![speaker()],
+        ] {
+            let found = only(&services);
+            assert_eq!(found.name, "Cuisine");
+            assert_eq!(found.model.as_deref(), Some("Google Home"));
+        }
+        let found = only(&[group()]);
+        assert_eq!((found.name.as_str(), found.model), ("speaker", None));
     }
 
     #[test]
