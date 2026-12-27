@@ -94,6 +94,7 @@ impl Error {
 /// Where the services are, and how long to wait between the calls.
 #[derive(Clone)]
 struct Services {
+    client: fn() -> io::Result<Client>,
     letsencrypt: String,
     desec: String,
     duckdns: String,
@@ -115,6 +116,7 @@ impl Services {
             LetsEncrypt::Production
         };
         Self {
+            client,
             letsencrypt: letsencrypt.url().to_owned(),
             desec: "https://desec.io".to_owned(),
             duckdns: "https://www.duckdns.org".to_owned(),
@@ -155,32 +157,50 @@ async fn run_with(
         address: address_of(&config),
     };
     status.update(|_| {});
-    let client = match client() {
-        Ok(client) => client,
-        Err(error) => {
-            let error = Error::new(format!("no certificate authority to trust: {error}"));
-            // Only a restart reads them again.
-            status.failed(Step::Certificate, &error, 24 * 60 * MINUTE);
-            return;
-        }
-    };
-    let dns = Dns::new(&config, &services, client.clone());
     let saved = Saved::load(&file, &config);
+    if let Some(certificate) = &saved.certificate {
+        status.certified(certificate.until);
+    }
     let (certificates, received) = watch::channel(saved.certificate.clone());
-    let keeper = Keeper {
-        services: &services,
-        client,
-        dns: &dns,
-        name: &config.name,
-        file,
-        saved,
-        unsaved: false,
-        certificates,
-        status: &status,
+    let follow = async {
+        let client = trusting_client(&services, &status).await;
+        let dns = Dns::new(&config, &services, client.clone());
+        let keeper = Keeper {
+            services: &services,
+            client,
+            dns: &dns,
+            name: &config.name,
+            file,
+            saved,
+            unsaved: false,
+            certificates,
+            status: &status,
+        };
+        tokio::join!(
+            follow_address(&services, address, &dns, &status),
+            keeper.run()
+        );
     };
     tokio::select! {
-        () = async { tokio::join!(follow_address(&services, address, &dns, &status), keeper.run()); } => {}
+        () = follow => {}
         () = serve(&services, config.listen, received, app, &status) => {}
+    }
+}
+
+/// Waits for the certificate authorities of the system, which may be missing.
+async fn trusting_client(services: &Services, status: &Status) -> Client {
+    let mut failures = 0;
+    loop {
+        match (services.client)() {
+            Ok(client) => return client,
+            Err(error) => {
+                failures += 1;
+                let error = Error::new(format!("no certificate authority to trust: {error}"));
+                let wait = services.retry(failures, &error);
+                status.failed(Step::Certificate, &error, wait);
+                sleep(wait).await;
+            }
+        }
     }
 }
 
@@ -323,9 +343,6 @@ struct Keeper<'a> {
 impl Keeper<'_> {
     /// Keeps a certificate that is valid.
     async fn run(mut self) {
-        if let Some(certificate) = &self.saved.certificate {
-            self.status.certified(certificate.until);
-        }
         let mut failures = 0;
         loop {
             // An order that failed late may have used the right to replace.

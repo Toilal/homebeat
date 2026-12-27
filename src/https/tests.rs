@@ -91,6 +91,7 @@ impl Fake {
     fn services(&self) -> Services {
         let short = Duration::from_millis(20);
         Services {
+            client,
             letsencrypt: format!("{}/directory", self.url),
             desec: self.url.clone(),
             duckdns: self.url.clone(),
@@ -297,6 +298,10 @@ struct Running {
 }
 
 fn run(fake: &Arc<Fake>, config: &config::Https, file: &Path) -> Running {
+    run_on(fake, fake.services(), config, file)
+}
+
+fn run_on(fake: &Arc<Fake>, services: Services, config: &config::Https, file: &Path) -> Running {
     let home = Arc::new(home());
     let address = {
         let fake = fake.clone();
@@ -304,7 +309,7 @@ fn run(fake: &Arc<Fake>, config: &config::Https, file: &Path) -> Running {
     };
     let app = web::router(home.clone());
     let task = tokio::spawn({
-        let (services, config, file) = (fake.services(), config.clone(), file.to_owned());
+        let (config, file) = (config.clone(), file.to_owned());
         let home = home.clone();
         async move { run_with(services, address, config, file, home, app).await }
     });
@@ -650,6 +655,42 @@ async fn an_account_is_kept_when_something_else_is_refused() {
     running.until("refused", refused).await;
     sleep(Duration::from_millis(100)).await;
     assert_eq!(fake.accounts.load(Ordering::SeqCst), 1);
+    running.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_authorities_to_trust_the_certificate_kept_is_served() {
+    static TRUSTED: AtomicBool = AtomicBool::new(false);
+    let fake = Fake::start().await;
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("https");
+    let config = config(DESEC);
+    keep(&file, &fake.certificate(&config.name, 1));
+    let services = Services {
+        client: || match TRUSTED.load(Ordering::SeqCst) {
+            true => client(),
+            false => Err(io::Error::other("none")),
+        },
+        ..fake.services()
+    };
+    let running = run_on(&fake, services, &config, &file);
+    let https = running
+        .until("told", |https| !https.failures.is_empty())
+        .await;
+    assert!(https.address.is_some());
+    assert!(https.failures[0].message.contains("authority to trust"));
+    let mut page = running.get("/health").await;
+    read_until(&mut page, "200 OK").await;
+
+    TRUSTED.store(true, Ordering::SeqCst);
+    running
+        .until("tried again", |https| https.failures.is_empty())
+        .await;
+    let start = Instant::now();
+    while fake.changes().is_empty() {
+        assert!(start.elapsed().as_secs() < 20, "never published");
+        sleep(Duration::from_millis(5)).await;
+    }
     running.stop().await;
 }
 
