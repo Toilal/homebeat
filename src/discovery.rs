@@ -189,8 +189,8 @@ fn device(host: String, services: &[&Service]) -> Found {
             .copied()
     };
     let described = || find("_device-info._tcp").and_then(|info| info.property("model"));
-    let found = |id: String, category, kind, service: &Service, model| Found {
-        id,
+    let found = |category, kind, service: &Service, model| Found {
+        id: host.clone(),
         category,
         kind,
         name: service.instance.clone(),
@@ -205,23 +205,14 @@ fn device(host: String, services: &[&Service]) -> Found {
             Some("PlugMG3") => (Category::Plug, Kind::ShellyPlug),
             _ => (Category::Other, Kind::Unknown),
         };
-        found(
-            shelly.instance.to_lowercase(),
-            category,
-            kind,
-            shelly,
-            model,
-        )
+        found(category, kind, shelly, model)
     } else if let Some(hue) = find("_hue._tcp") {
-        let id = hue
-            .property("bridgeid")
-            .map_or(host, |id| format!("hue-{}", id.to_lowercase()));
         let model = hue.property("modelid");
-        found(id, Category::Light, Kind::HueBridge, hue, model)
+        found(Category::Light, Kind::HueBridge, hue, model)
     } else if let Some(kodi) = find("_xbmc-jsonrpc-h._tcp") {
-        found(host, Category::Other, Kind::Kodi, kodi, described())
+        found(Category::Other, Kind::Kodi, kodi, described())
     } else if let Some(share) = find("_smb._tcp") {
-        found(host, Category::Other, Kind::FileServer, share, described())
+        found(Category::Other, Kind::FileServer, share, described())
     } else {
         let cast = find("_googlecast._tcp");
         let airplay = find("_airplay._tcp");
@@ -240,7 +231,7 @@ fn device(host: String, services: &[&Service]) -> Found {
         Found {
             name,
             port: None,
-            ..found(host, Category::Other, Kind::Unknown, services[0], model)
+            ..found(Category::Other, Kind::Unknown, services[0], model)
         }
     }
 }
@@ -342,20 +333,39 @@ mod tests {
     }
 
     #[test]
-    fn a_hue_bridge_is_a_light_known_by_its_bridge_id() {
+    fn a_hue_bridge_is_a_light() {
         let found = only(&[service(
             "_hue._tcp",
             "Hue Bridge - 0A1B",
             "00178800",
             443,
-            &[("bridgeid", "001788FFFE0A1B"), ("modelid", "BSB002")],
+            &[("modelid", "BSB002")],
         )]);
         assert_eq!(
             (found.category, found.kind),
             (Category::Light, Kind::HueBridge)
         );
-        assert_eq!(found.id, "hue-001788fffe0a1b");
         assert_eq!(found.model.as_deref(), Some("BSB002"));
+    }
+
+    #[test]
+    fn a_device_keeps_its_id_whichever_of_its_services_is_known() {
+        for (specific, host) in [
+            ("_hue._tcp", "001788AA"),
+            ("_shelly._tcp", "ShellyPlugMG3-0A1B"),
+            ("_smb._tcp", "nas"),
+            ("_xbmc-jsonrpc-h._tcp", "libreelec"),
+        ] {
+            let properties = &[("bridgeid", "001788FFFEAA"), ("app", "PlugMG3")];
+            let specific = || service(specific, "Its name", host, 1, properties);
+            let common = || service("_http._tcp", "Another name", host, 80, &[]);
+            let ids = [
+                only(&[common()]).id,
+                only(&[common(), specific()]).id,
+                only(&[specific()]).id,
+            ];
+            assert_eq!(ids, [(); 3].map(|()| host.to_lowercase()));
+        }
     }
 
     #[test]
