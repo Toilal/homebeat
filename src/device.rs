@@ -51,6 +51,17 @@ named!(
     }
 );
 
+impl Kind {
+    /// A machine is taken for something vaguer while some of its services are missing.
+    pub fn precision(self) -> u8 {
+        match self {
+            Self::Unknown => 0,
+            Self::FileServer => 1,
+            Self::ShellyPlug | Self::HueBridge | Self::Kodi => 2,
+        }
+    }
+}
+
 /// A device as it announces itself.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Found {

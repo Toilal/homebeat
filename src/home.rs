@@ -122,7 +122,7 @@ impl Home {
         for device in inner.added.values_mut() {
             let mut updated = device.clone();
             match found.get(&device.id) {
-                Some(found) if found.kind == device.kind => {
+                Some(found) if found.kind.precision() >= device.kind.precision() => {
                     updated = Device::seen(found, device.last_seen);
                 }
                 // The machine answers, but without the service it was added for.
@@ -309,6 +309,32 @@ pub mod tests {
         let device = &home.devices()[0];
         assert_eq!((device.kind, &device.name), (Kind::Kodi, &kodi.name));
         assert_eq!(device.address.as_deref(), Some("192.0.2.9"));
+    }
+
+    #[test]
+    fn a_device_added_before_it_is_recognised_becomes_what_it_is() {
+        for (added, then, kept) in [
+            (Kind::Unknown, Kind::ShellyPlug, Kind::ShellyPlug),
+            (Kind::Unknown, Kind::HueBridge, Kind::HueBridge),
+            (Kind::Unknown, Kind::FileServer, Kind::FileServer),
+            (Kind::FileServer, Kind::Kodi, Kind::Kodi),
+            (Kind::Kodi, Kind::Unknown, Kind::Kodi),
+            (Kind::FileServer, Kind::Unknown, Kind::FileServer),
+            (Kind::ShellyPlug, Kind::Unknown, Kind::ShellyPlug),
+        ] {
+            let of = |kind: Kind| Found {
+                kind,
+                name: kind.as_str().to_owned(),
+                ..plug("192.0.2.1")
+            };
+            let home = home();
+            home.update(vec![of(added)]);
+            home.add("shellyplugmg3-1").unwrap();
+            home.update(vec![of(then)]);
+            for device in [&home.devices()[0], &stored(&home)[0]] {
+                assert_eq!((device.kind, device.name.as_str()), (kept, kept.as_str()));
+            }
+        }
     }
 
     #[test]
