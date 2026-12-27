@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { Https, Step } from "../api/generated";
 import { dateTime } from "../dates";
+import QrCode from "./QrCode.vue";
 
 defineProps<{ https?: Https | null }>();
 
@@ -20,9 +21,20 @@ const FAILURES: Record<Step, string> = {
         configuration donne à homebeat une adresse sécurisée.
       </p>
       <template v-else>
-        <p v-if="https.address">
-          <a :href="https.address" class="text-primary">{{ https.address }}</a>
-        </p>
+        <template v-if="https.address">
+          <p>
+            <a :href="https.address" class="text-primary">{{ https.address }}</a>
+          </p>
+          <QrCode
+            :text="https.address"
+            label="QR code de l’adresse sécurisée"
+            class="qr d-block my-2"
+          />
+          <p class="mb-4">
+            Scannez ce code avec un téléphone connecté au réseau de la maison
+            pour y ouvrir homebeat.
+          </p>
+        </template>
         <p v-else-if="!https.expires && !https.failures.length">
           Certificat en cours d’obtention…
         </p>
@@ -53,3 +65,10 @@ const FAILURES: Record<Step, string> = {
     </v-card-text>
   </v-card>
 </template>
+
+<style scoped>
+.qr {
+  width: 200px;
+  max-width: 100%;
+}
+</style>

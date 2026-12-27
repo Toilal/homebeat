@@ -1,5 +1,6 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia } from 'pinia'
+import { encode } from 'uqr'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
 import type { Device, Discovery, Https } from './api/generated'
@@ -366,3 +367,37 @@ test.each(['/api/status', '/api/devices', '/api/discovered'])(
     await open('/')
   },
 )
+
+const shownCode = () => app.find('[aria-label="QR code de l’adresse sécurisée"]')
+
+test('the settings show a code of the secure address, black on white in every theme', async () => {
+  for (const [address, theme] of [
+    ['https://home.example.org:8443', 'light'],
+    ['https://maison.example.net', 'dark'],
+  ] as const) {
+    localStorage.setItem('theme', theme)
+    service.https = { address, expires: 4_000_000_000, failures: [] }
+    await open('/parametres')
+    const code = shownCode()
+    const { data, size } = encode(address, { ecc: 'M', border: 4 })
+    const drawn = code.get('path').attributes('d')!.matchAll(/M(\d+) (\d+)h1v1h-1z/g)
+    const dark = data.flatMap((row, y) => row.flatMap((is, x) => (is ? [`${x} ${y}`] : [])))
+    expect([...drawn].map(([, x, y]) => `${x} ${y}`)).toEqual(dark)
+    expect(code.attributes('viewBox')).toBe(`0 0 ${size} ${size}`)
+    expect(code.get('path').attributes('fill')).toBe('#000')
+    expect(code.get('rect').attributes('fill')).toBe('#fff')
+    app.unmount()
+  }
+  await open('/')
+})
+
+test.each([
+  ['not configured', null],
+  ['being obtained', { address: null, expires: null, failures: [] }],
+  ['expired', { address: null, expires: 1_700_000_000, failures: [] }],
+])('without a secure address, %s, the settings show no code', async (_state, https) => {
+  service.https = https as Https | undefined
+  await open('/parametres')
+  expect(app.text()).toContain('Accès sécurisé')
+  expect(shownCode().exists()).toBe(false)
+})
