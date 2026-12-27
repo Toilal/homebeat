@@ -42,7 +42,7 @@ impl Redirect {
             ([(CONNECTION, "close")], redirect)
         });
         Self {
-            tls: RustlsAcceptor::new(tls).handshake_timeout(limit),
+            tls: RustlsAcceptor::new(tls),
             pages,
             limit,
         }
@@ -56,9 +56,9 @@ impl<S: Send + 'static> Accept<TcpStream, S> for Redirect {
 
     fn accept(&self, stream: TcpStream, service: S) -> Self::Future {
         let Self { tls, pages, limit } = self.clone();
-        Box::pin(async move {
+        let opening = async move {
             let mut first = [0];
-            if timeout(limit, stream.peek(&mut first)).await?? == 0 {
+            if stream.peek(&mut first).await? == 0 {
                 return Err(ErrorKind::UnexpectedEof.into());
             }
             if first[0] == HANDSHAKE {
@@ -67,9 +67,10 @@ impl<S: Send + 'static> Accept<TcpStream, S> for Redirect {
             let server = Builder::new(TokioExecutor::new()).http1_only();
             let answer =
                 server.serve_connection(TokioIo::new(stream), TowerToHyperService::new(pages));
-            let _ = timeout(limit, answer).await?;
+            let _ = answer.await;
             Err(io::Error::other("plain http"))
-        })
+        };
+        Box::pin(async move { timeout(limit, opening).await? })
     }
 }
 
