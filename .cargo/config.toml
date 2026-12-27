@@ -3,4 +3,5 @@
 linker = "rust-lld"
 
 [alias]
+x = "run --quiet --package xtask --"
 pi = "build --release --target armv7-unknown-linux-musleabihf"

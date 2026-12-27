@@ -82,7 +82,7 @@ mod tests {
         }
         assert!(
             fs::read_to_string(path).is_ok_and(|committed| committed == schema),
-            "ui/openapi.json is outdated: run `UPDATE_OPENAPI=1 cargo test`"
+            "ui/openapi.json is outdated: run `cargo x generate`"
         );
     }
 }

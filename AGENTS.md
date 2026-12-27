@@ -12,11 +12,11 @@
 - **UI**: Vue 3, Pinia and vue-router in `ui/`, embedded in the binary: Node never runs on
   the Pi. Its texts are in French.
 - **API**: under `/api`, declared with `utoipa`. After a change to it, run
-  `UPDATE_OPENAPI=1 cargo test`, which rewrites `ui/openapi.json`; never edit it by hand.
+  `cargo x generate`, which rewrites `ui/openapi.json`; never edit it by hand.
   The UI calls the API through the client orval generates from it, never `fetch`:
   `ui/src/api/request.ts` throws on any status but 2xx.
-- Before committing: `npm run build` and `npm test` in `ui/`, then `cargo fmt --check`,
-  `cargo clippy --all-targets -- -D warnings`, `cargo test`, `cargo pi`.
+- **Development tools**: `cargo x`, in `xtask/`, which has no dependency.
+- Before committing: `cargo x check`, then `cargo x build`.
 - Commit messages follow Conventional Commits.
 
 Decisions taken on this repository's issues are in `.pacenotes/decisions/`, one file each: read those about what you change, and ask before going against one. <!-- pacenotes:decisions -->

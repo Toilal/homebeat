@@ -6,6 +6,9 @@ description = "A tiny home automation service for a Raspberry Pi 2"
 repository = "https://github.com/Toilal/homebeat"
 publish = false
 
+[workspace]
+members = ["xtask"]
+
 [dependencies]
 axum = "0.8.9"
 rust-embed = { version = "8.14.0", features = ["mime-guess"] }
