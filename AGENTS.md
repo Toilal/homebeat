@@ -4,7 +4,7 @@
 (ARMv7, 1 GB of RAM). See `README.md`.
 
 - **Local only**: devices are reached over the local network, never through a cloud. Only the
-  optional `[https]` (`src/https/`) talks to the internet: Let's Encrypt and the DNS service.
+  optional secure access (`src/https/`) talks to the internet: Let's Encrypt and the DNS service.
 - **Light**: few dependencies, each justified. Prefer pure Rust crates: C is compiled for
   the Pi by `zig`, through `tools/arm-cc`, for SQLite and `ring` (TLS) only.
 - **Settings** are changed in the settings page and kept in SQLite (`src/settings.rs`), never in
