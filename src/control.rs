@@ -238,7 +238,7 @@ pub mod tests {
         io::{AsyncReadExt, AsyncWriteExt},
         net::TcpStream,
         task::JoinHandle,
-        time::sleep,
+        time::{sleep, timeout},
     };
 
     use super::*;
@@ -307,6 +307,28 @@ pub mod tests {
             assert!(start.elapsed() < CLOSING, "the old port is still open");
             sleep(Duration::from_millis(5)).await;
         }
+        control.home.close();
+        server.await.unwrap().unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_change_goes_on_when_the_page_goes_away() {
+        let (old, new) = (free_port(), free_port());
+        let (control, server) = serving(old).await;
+        let changing = control.changing.lock().await;
+        let body = format!(r#"{{"port":{new}}}"#);
+        let asking = ask(old, "PUT", "/api/settings/http", &body);
+        let gone = timeout(Duration::from_millis(300), asking).await;
+        assert!(gone.is_err(), "it was answered");
+        sleep(Duration::from_millis(300)).await;
+        drop(changing);
+
+        let start = Instant::now();
+        while TcpStream::connect(("127.0.0.1", new)).await.is_err() {
+            assert!(start.elapsed() < CLOSING, "the change was dropped");
+            sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(control.home.settings().http_port, new);
         control.home.close();
         server.await.unwrap().unwrap();
     }
