@@ -1273,6 +1273,55 @@ async fn a_port_already_taken_is_told_until_it_is_free() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_box_is_to_lead_to_the_port_only_once_homebeat_has_it() {
+    let fake = Fake::start().await;
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("https");
+    let config = settings::Https {
+        reach: Reach::Internet,
+        ..config(DESEC)
+    };
+    let open = Door::Open(Wanted::by(&config).unwrap());
+    let until = async |running: &Running, door: &Door| {
+        let mut doors = running.home.door();
+        let waiting = doors.wait_for(|now| now == door);
+        let waited = timeout(Duration::from_secs(20), waiting).await;
+        assert!(waited.is_ok(), "never {door:?}");
+    };
+    let running = run(&fake, &config, &file);
+    until(&running, &Door::Waiting).await;
+    until(&running, &open).await;
+    running.until_kept(&file).await;
+    running.stop().await;
+
+    let taken = std::net::TcpListener::bind(config.listen).unwrap();
+    let running = run(&fake, &config, &file);
+    until(&running, &Door::Waiting).await;
+    let failed = |https: &Https| https.failures.iter().any(|f| f.step == Step::Listen);
+    running.until("told", failed).await;
+    assert_eq!(*running.home.door().borrow(), Door::Waiting);
+    drop(taken);
+    until(&running, &open).await;
+    running.stop().await;
+
+    // The certificate is there: nothing makes the box close the port at a restart.
+    let running = run(&fake, &config, &file);
+    let mut doors = running.home.door();
+    let first = doors.wait_for(|door| *door != Door::Unknown).await.unwrap();
+    assert_eq!(*first, open);
+    drop(first);
+    running.stop().await;
+
+    let config = settings::Https {
+        reach: Reach::Home,
+        ..config
+    };
+    let running = run(&fake, &config, &file);
+    until(&running, &Door::Off).await;
+    running.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_access_follows_what_is_wanted_without_a_restart() {
     let fake = Fake::start().await;
     let folder = tempfile::tempdir().unwrap();

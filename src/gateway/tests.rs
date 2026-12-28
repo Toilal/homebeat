@@ -281,7 +281,6 @@ async fn answer(
 struct Running {
     fake: Arc<FakeBox>,
     home: Arc<Home>,
-    settings: watch::Sender<Option<Https>>,
     task: JoinHandle<()>,
 }
 
@@ -309,17 +308,25 @@ fn run_in(
     fake: &Arc<FakeBox>,
     settings: Option<Https>,
 ) -> Running {
-    let (sender, receiver) = watch::channel(settings);
-    let task = tokio::spawn(follow_on(network, receiver, home.clone()));
+    home.set_door(door(settings));
+    let task = tokio::spawn(follow_on(network, home.clone()));
     Running {
         fake: fake.clone(),
         home,
-        settings: sender,
         task,
     }
 }
 
+fn door(settings: Option<Https>) -> Door {
+    let wanted = settings.as_ref().and_then(Wanted::by);
+    wanted.map_or(Door::Off, Door::Open)
+}
+
 impl Running {
+    fn lead(&self, settings: Option<Https>) {
+        self.home.set_door(door(settings));
+    }
+
     async fn until(&self, state: Option<RuleState>, entries: &[Entry]) {
         let start = Instant::now();
         loop {
@@ -362,9 +369,9 @@ async fn the_rule_is_set_then_removed_with_the_internet() {
     assert_eq!(running.home.rule(), None);
 
     for off in [wanted(Reach::Home, 8443), None] {
-        running.settings.send_replace(wanted(Reach::Internet, 443));
+        running.lead(wanted(Reach::Internet, 443));
         running.until(Some(RuleState::Set), &[ours()]).await;
-        running.settings.send_replace(off);
+        running.lead(off);
         running.until(None, &[]).await;
     }
     sleep(Duration::from_millis(100)).await;
@@ -379,7 +386,7 @@ async fn the_rule_moves_with_the_ports_and_stays_when_homebeat_stops() {
     let fake = FakeBox::start().await;
     let running = run(&fake, wanted(Reach::Internet, 443));
     running.until(Some(RuleState::Set), &[ours()]).await;
-    running.settings.send_replace(wanted(Reach::Internet, 444));
+    running.lead(wanted(Reach::Internet, 444));
     let moved = Entry {
         public_port: "444".to_owned(),
         ..ours()
@@ -422,23 +429,23 @@ async fn a_box_that_keeps_neither_leases_nor_descriptions_will_do() {
     let running = run(&fake, wanted(Reach::Internet, 443));
     for called in ["", "homebeat (home.ex", "forwarded"] {
         *fake.calls_them.lock().unwrap() = called;
-        running.settings.send_replace(wanted(Reach::Internet, 443));
+        running.lead(wanted(Reach::Internet, 443));
         let rule = entry("192.0.2.7", called, 0);
         running.until(Some(RuleState::Set), &[rule]).await;
         sleep(Duration::from_millis(100)).await;
         assert_eq!(running.home.rule(), Some(RuleState::Set.rule()));
-        running.settings.send_replace(None);
+        running.lead(None);
         running.until(None, &[]).await;
     }
     *fake.calls_them.lock().unwrap() = "";
-    running.settings.send_replace(wanted(Reach::Internet, 443));
+    running.lead(wanted(Reach::Internet, 443));
     running
         .until(Some(RuleState::Set), &[entry("192.0.2.7", "", 0)])
         .await;
     let other = [entry(OTHER, "", 0)];
     fake.change(|entries| *entries = other.to_vec());
     running.until(Some(RuleState::Taken), &other).await;
-    running.settings.send_replace(None);
+    running.lead(None);
     running.until(None, &other).await;
     sleep(Duration::from_millis(100)).await;
     assert_eq!(fake.entries(), other);
@@ -456,14 +463,14 @@ async fn a_rule_is_only_kept_and_removed_by_the_protocol_that_set_it() {
     fake.speaks_upnp.store(true, Ordering::SeqCst);
     sleep(Duration::from_millis(500)).await;
     running.until(Some(RuleState::Set), &by_pmp).await;
-    running.settings.send_replace(None);
+    running.lead(None);
     running.until(None, &[]).await;
 
-    running.settings.send_replace(wanted(Reach::Internet, 443));
+    running.lead(wanted(Reach::Internet, 443));
     running.until(Some(RuleState::Set), &[ours()]).await;
     fake.speaks_upnp.store(false, Ordering::SeqCst);
     running.until(Some(RuleState::NoAnswer), &[ours()]).await;
-    running.settings.send_replace(None);
+    running.lead(None);
     sleep(Duration::from_millis(1000)).await;
     assert_eq!(fake.entries(), [ours()]);
     fake.speaks_upnp.store(true, Ordering::SeqCst);
@@ -479,7 +486,7 @@ async fn a_rule_that_took_the_place_of_another_is_not_removed_with_it() {
     fake.speaks_upnp.store(false, Ordering::SeqCst);
     let mut other = wanted(Reach::Internet, 443).unwrap();
     other.listen.set_port(9443);
-    running.settings.send_replace(Some(other));
+    running.lead(Some(other));
     running.until(Some(RuleState::NoAnswer), &[ours()]).await;
     fake.speaks_upnp.store(true, Ordering::SeqCst);
     let moved = [Entry {
@@ -526,7 +533,7 @@ async fn the_rules_of_others_are_left_as_they_are() {
         let running = run(&fake, wanted(Reach::Internet, 443));
         let expected = std::slice::from_ref(&other);
         running.until(Some(state), expected).await;
-        running.settings.send_replace(None);
+        running.lead(None);
         running.until(None, expected).await;
         sleep(Duration::from_millis(50)).await;
         assert_eq!(fake.entries(), expected);
@@ -540,7 +547,7 @@ async fn the_rules_of_others_are_left_as_they_are() {
     let by_hand = [entry("192.0.2.7", "by hand", 0)];
     fake.change(|entries| *entries = by_hand.to_vec());
     running.until(Some(RuleState::AlreadyThere), &by_hand).await;
-    running.settings.send_replace(None);
+    running.lead(None);
     running.until(None, &by_hand).await;
     running.stop().await;
 }
@@ -586,17 +593,19 @@ async fn a_rule_that_could_not_be_removed_is_removed_later() {
     let running = run(&fake, wanted(Reach::Internet, 443));
     running.until(Some(RuleState::Set), &[ours()]).await;
     fake.speaks_upnp.store(false, Ordering::SeqCst);
-    running.settings.send_replace(None);
-    running.until(None, &[ours()]).await;
+    running.lead(None);
+    running.until(Some(RuleState::NotRemoved), &[ours()]).await;
+    assert_eq!(running.home.rule().unwrap().public_port, Some(443));
     sleep(Duration::from_millis(500)).await;
     fake.speaks_upnp.store(true, Ordering::SeqCst);
     running.until(None, &[]).await;
 
-    running.settings.send_replace(wanted(Reach::Internet, 443));
+    running.lead(wanted(Reach::Internet, 443));
     running.until(Some(RuleState::Set), &[ours()]).await;
     fake.speaks_upnp.store(false, Ordering::SeqCst);
-    running.settings.send_replace(None);
-    running.until(None, &[ours()]).await;
+    running.lead(None);
+    running.until(Some(RuleState::NotRemoved), &[ours()]).await;
+    assert_eq!(running.home.rule().unwrap().public_port, Some(443));
     sleep(Duration::from_millis(500)).await;
     let other = [entry(OTHER, "a game", 0)];
     fake.change(|entries| *entries = other.to_vec());
@@ -615,12 +624,12 @@ async fn nat_pmp_is_used_when_upnp_does_not_answer() {
     let running = run(&fake, wanted(Reach::Internet, 443));
     let rule = entry("192.0.2.7", "NAT-PMP", LEASE);
     running.until(Some(RuleState::Set), &[rule]).await;
-    running.settings.send_replace(None);
+    running.lead(None);
     running.until(None, &[]).await;
 
     let other = [entry(OTHER, "a game", 0)];
     fake.change(|entries| *entries = other.to_vec());
-    running.settings.send_replace(wanted(Reach::Internet, 443));
+    running.lead(wanted(Reach::Internet, 443));
     running.until(Some(RuleState::Taken), &other).await;
     *fake.address.lock().unwrap() = "100.64.0.9";
     running
@@ -666,8 +675,8 @@ async fn the_rules_set_are_known_after_a_restart() {
     let running = running.restart(wanted(Reach::Internet, 443)).await;
     running.until(Some(RuleState::Set), &bare).await;
     fake.speaks_upnp.store(false, Ordering::SeqCst);
-    running.settings.send_replace(None);
-    running.until(None, &bare).await;
+    running.lead(None);
+    running.until(Some(RuleState::NotRemoved), &bare).await;
     let running = running.restart(None).await;
     sleep(Duration::from_millis(500)).await;
     assert_eq!(fake.entries(), bare);
@@ -676,4 +685,30 @@ async fn the_rules_set_are_known_after_a_restart() {
     sleep(Duration::from_millis(100)).await;
     assert_eq!(running.home.box_rules(), Ok(Vec::new()));
     running.stop().await;
+}
+
+#[tokio::test]
+async fn the_box_leads_only_to_a_port_homebeat_has() {
+    let fake = FakeBox::start().await;
+    let running = run(&fake, wanted(Reach::Internet, 443));
+    running.until(Some(RuleState::Set), &[ours()]).await;
+    running.home.set_door(Door::Waiting);
+    running.until(Some(RuleState::Waiting), &[]).await;
+    running.lead(wanted(Reach::Internet, 443));
+    running.until(Some(RuleState::Set), &[ours()]).await;
+
+    let running = running.restart(None).await;
+    running.home.set_door(Door::Off);
+    running.until(None, &[]).await;
+    running.stop().await;
+
+    fake.change(|entries| entries.push(ours()));
+    let home = Arc::new(home());
+    let task = tokio::spawn(follow_on(fake.network(), home.clone()));
+    let asked = fake.asked.load(Ordering::SeqCst);
+    sleep(Duration::from_millis(200)).await;
+    assert_eq!(fake.asked.load(Ordering::SeqCst), asked, "too early");
+    home.close();
+    task.await.unwrap();
+    assert_eq!(fake.entries(), [ours()]);
 }

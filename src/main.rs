@@ -113,7 +113,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     let (control, changes) = Control::new(home.clone(), arguments.port);
     let app = web::router(control);
-    tokio::spawn(gateway::follow(changes.https.clone(), home.clone()));
+    tokio::spawn(gateway::follow(home.clone()));
     let https = https::file(&database);
     let https = https::follow(changes.https, https, home.clone(), app.clone());
     let https = tokio::spawn(https);

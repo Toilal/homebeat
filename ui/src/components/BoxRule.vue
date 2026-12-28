@@ -7,6 +7,7 @@ const props = defineProps<{ internet: Internet; rule?: Rule | null }>()
 
 const port = computed(() => props.internet.public_port)
 const said = computed<Partial<Record<RuleState, string>>>(() => ({
+  waiting: `homebeat demandera à la box d’ouvrir le port ${port.value} une fois l’accès sécurisé prêt.`,
   asking: `homebeat demande à la box d’ouvrir le port ${port.value}…`,
   set: `homebeat a ouvert le port ${port.value} sur la box, et garde cette règle à jour. Seul un essai depuis le réseau mobile dit si l’adresse s’ouvre.`,
   already_there: `Une règle de la box mène déjà le port ${port.value} à homebeat, qui n’y touchera pas.`,
@@ -23,7 +24,7 @@ const isByHand = computed(
 </script>
 
 <template>
-  <p v-if="rule" class="mt-2" role="status">{{ said[rule.state] }}</p>
+  <p v-if="rule && said[rule.state]" class="mt-2" role="status">{{ said[rule.state] }}</p>
   <p v-if="rule?.detail" class="text-body-medium">
     Détail technique : <span lang="en">{{ rule.detail }}</span>
   </p>

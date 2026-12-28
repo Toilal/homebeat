@@ -764,6 +764,15 @@
             ],
             "description": "What the box says when it refuses"
           },
+          "public_port": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The one the box still leads, when homebeat could not remove its rule",
+            "minimum": 0
+          },
           "state": {
             "$ref": "#/components/schemas/RuleState"
           }
@@ -772,13 +781,15 @@
       "RuleState": {
         "type": "string",
         "enum": [
+          "waiting",
           "asking",
           "set",
           "already_there",
           "taken",
           "refused",
           "no_answer",
-          "no_public_address"
+          "no_public_address",
+          "not_removed"
         ]
       },
       "SecureAccess": {
