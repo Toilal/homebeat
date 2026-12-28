@@ -9,7 +9,14 @@ mod store;
 mod ui;
 mod web;
 
-use std::{env, ffi::OsString, path::PathBuf, process::ExitCode, sync::Arc};
+use std::{
+    env,
+    ffi::OsString,
+    fs::{File, TryLockError},
+    path::{Path, PathBuf},
+    process::ExitCode,
+    sync::Arc,
+};
 
 use tokio::signal::unix::{SignalKind, signal};
 
@@ -69,8 +76,20 @@ impl Arguments {
     }
 }
 
+/// Until what it returns is dropped: two of them would each write their own settings.
+fn alone_in(folder: &Path) -> Result<File, String> {
+    let error = |error: &dyn std::fmt::Display| format!("{}: {error}", folder.display());
+    let held = File::open(folder).map_err(|cause| error(&cause))?;
+    match held.try_lock() {
+        Ok(()) => Ok(held),
+        Err(TryLockError::WouldBlock) => Err(error(&"homebeat already runs with this folder")),
+        Err(TryLockError::Error(cause)) => Err(error(&cause)),
+    }
+}
+
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let arguments = Arguments::parse(env::args_os().skip(1))?;
+    let _alone = alone_in(&arguments.folder)?;
     let old = arguments.folder.join("homebeat.toml");
     if old.exists() {
         eprintln!(
@@ -130,6 +149,16 @@ mod tests {
             let folder = folder.into();
             assert_eq!(parse(arguments), Ok(Arguments { port, folder }));
         }
+    }
+
+    #[test]
+    fn a_folder_is_for_one_homebeat_at_a_time() {
+        let folder = tempfile::tempdir().unwrap();
+        let first = alone_in(folder.path()).unwrap();
+        let second = alone_in(folder.path()).unwrap_err();
+        assert!(second.contains("already runs"), "{second}");
+        drop(first);
+        alone_in(folder.path()).unwrap();
     }
 
     #[test]
