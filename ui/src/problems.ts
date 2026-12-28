@@ -2,12 +2,14 @@ import type { Field, Problem, Reason } from './api/generated'
 
 const DOMAIN = 'Ce n’est pas un nom de domaine.'
 
-const TEXTS: Record<Field, Partial<Record<Reason, string>>> = {
+const ALIAS = 'Un alias n’a que des lettres, des chiffres et des tirets.'
+
+const TEXTS: Record<Field | 'alias', Partial<Record<Reason, string>>> = {
   name: {
     missing: 'Donnez un nom.',
     invalid: DOMAIN,
-    not_duckdns: 'Un nom DuckDNS a la forme NOM.duckdns.org.',
   },
+  alias: { missing: 'Donnez un alias.', invalid: ALIAS, not_duckdns: ALIAS },
   zone: { invalid: DOMAIN, not_in_zone: 'Le nom ne se termine pas par ce domaine.' },
   token: {
     missing: 'Donnez le jeton de ce service.',
@@ -28,11 +30,11 @@ const TEXTS: Record<Field, Partial<Record<Reason, string>>> = {
   },
 }
 
-/** What to say under a field. */
-export const textsOf = (problems: Problem[], field: Field) =>
+/** What to say under a field, which may be shown as another. */
+export const textsOf = (problems: Problem[], field: Field, shown: Field | 'alias' = field) =>
   problems
     .filter((problem) => problem.field === field)
-    .map(({ reason }) => TEXTS[field][reason] ?? 'Cette valeur est refusée.')
+    .map(({ reason }) => TEXTS[shown][reason] ?? 'Cette valeur est refusée.')
 
 /** The port typed, or one that is refused. */
 export function portOf(typed: string | number) {

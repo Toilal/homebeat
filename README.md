@@ -45,8 +45,8 @@ the token of deSEC, it finds the domain and proposes a name:
   [Limit the token](https://desec.readthedocs.io/en/latest/auth/tokens.html) to what homebeat
   writes: after the default policy, which allows nothing, one for `A` on `homebeat` and one for
   `TXT` on `_acme-challenge.homebeat`.
-- **[DuckDNS](https://www.duckdns.org)**, with a free name such as `NAME.duckdns.org`. Its token
-  opens the whole account.
+- **[DuckDNS](https://www.duckdns.org)**, with a free name such as `NAME.duckdns.org`, of which
+  only `NAME` is asked. Its token opens the whole account.
 
 homebeat makes the name lead to its address on the local network, asks for the certificate, then
 listens on port 8443, or the one chosen. The settings page gives the address to open, or tells

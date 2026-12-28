@@ -13,9 +13,13 @@ const props = defineProps<{ settings: Settings }>()
 
 const store = useSettingsStore()
 const saved = computed(() => props.settings.secure)
+const DUCKDNS = '.duckdns.org'
+const isDuckdns = computed(() => draft.value.dns === 'duckdns')
+const withoutDuckdns = (name: string) => name.trim().toLowerCase().replace(DUCKDNS, '')
 const { draft, settle } = draftOf(() => ({
   dns: saved.value?.dns ?? ('desec' as Dns),
-  name: saved.value?.name ?? '',
+  name: saved.value?.dns === 'duckdns' ? '' : (saved.value?.name ?? ''),
+  alias: saved.value?.dns === 'duckdns' ? withoutDuckdns(saved.value.name) : '',
   zone: saved.value?.zone ?? '',
   port: String(saved.value?.port ?? 8443),
   staging: saved.value?.staging ?? false,
@@ -27,7 +31,12 @@ const password = ref('')
 const problems = ref<Problem[]>([])
 
 const keepsToken = computed(() => saved.value?.has_token && saved.value.dns === draft.value.dns)
-const renamed = computed(() => draft.value.name.trim().toLowerCase() !== saved.value?.name)
+const name = computed(() => {
+  const { alias, name } = draft.value
+  if (isDuckdns.value) return alias && alias + DUCKDNS
+  return name.trim().toLowerCase()
+})
+const renamed = computed(() => name.value !== saved.value?.name)
 const onInternet = computed(() => draft.value.reach === 'internet')
 const openedPort = computed(() =>
   portOf((onInternet.value && draft.value.publicPort) || draft.value.port),
@@ -157,10 +166,10 @@ const overHttp = location.protocol === 'http:'
 async function save() {
   const wasLooking = state.value === 'looking'
   cancel()
-  const { dns, name, zone, port, staging, reach, publicPort } = draft.value
+  const { dns, zone, port, staging, reach, publicPort } = draft.value
   const wrong = await store.saveSecure({
     dns,
-    name,
+    name: name.value,
     zone: dns === 'desec' && zone ? zone : null,
     token: (!props.settings.token_address && token.value) || null,
     port: portOf(port),
@@ -244,12 +253,29 @@ async function act(action: () => Promise<unknown>) {
       @update:focused="(focused) => focused && lookUpOnFocus()"
     />
     <v-text-field
+      v-if="isDuckdns"
+      :model-value="draft.alias"
+      label="Alias DuckDNS"
+      :suffix="DUCKDNS"
+      hint="Celui que vous avez créé chez DuckDNS."
+      persistent-hint
+      placeholder="maison"
+      persistent-placeholder
+      class="mb-4"
+      autocapitalize="off"
+      autocomplete="off"
+      spellcheck="false"
+      :error-messages="textsOf(problems, 'name', 'alias')"
+      @update:model-value="(alias) => (draft.alias = withoutDuckdns(alias))"
+    />
+    <v-text-field
+      v-else
       v-model="draft.name"
       label="Nom de homebeat"
       hint="L’adresse à ouvrir, au complet."
       persistent-hint
       class="mb-4"
-      :placeholder="draft.dns === 'desec' ? 'homebeat.maison.example.org' : 'NOM.duckdns.org'"
+      placeholder="homebeat.maison.example.org"
       autocapitalize="off"
       autocomplete="off"
       spellcheck="false"

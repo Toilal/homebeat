@@ -864,6 +864,7 @@ const typeToken = async (typed: string) => {
   await flushPromises()
 }
 const [NAME, DOMAIN, TOKEN] = ['Nom de homebeat', 'Domaine créé chez deSEC', 'Jeton']
+const ALIAS = 'Alias DuckDNS'
 const typedIn = () => [field(DOMAIN).element.value, field(NAME).element.value]
 
 test('the token comes first, and gives the domain and a name', async () => {
@@ -1053,7 +1054,9 @@ test('what is looked up at deSEC is not for another service', async () => {
     answer([...late])
     await flushPromises()
     expect(secure().text()).not.toContain('deSEC ne connaît pas ce jeton')
+    await pick('deSEC')
     expect(field(NAME).element.value).toBe('')
+    await pick('DuckDNS')
   }
   service.domains = () => [200, ['example.org']]
   await typeToken('typed-first')
@@ -1061,7 +1064,7 @@ test('what is looked up at deSEC is not for another service', async () => {
   expect(service.tokens.at(-1)).toBe('typed-first')
   expect(typedIn()).toEqual(['example.org', 'homebeat.example.org'])
   await pick('DuckDNS')
-  expect(field(NAME).element.value).toBe('')
+  expect(field(ALIAS).element.value).toBe('')
 })
 
 test('a token is looked up again once deSEC answers', async () => {
@@ -1119,4 +1122,30 @@ test('a lookup cut short by a save that is refused starts again', async () => {
   expect(typedIn()).toEqual(['b.example', 'homebeat.b.example'])
   await click('Activer')
   expect(service.tokens.length).toBe(3)
+})
+
+test('only the alias is typed for DuckDNS', async () => {
+  await open('/parametres')
+  await pick('DuckDNS')
+  expect(app.findAll('label').map((label) => label.text())).not.toContain(NAME)
+  expect(secure().text()).toContain('.duckdns.org')
+  service.answer = () => [422, [{ field: 'name', reason: 'not_duckdns' }]]
+  await field(ALIAS).setValue('ma.maison')
+  await click('Activer')
+  expect(secure().text()).toContain('Un alias n’a que des lettres')
+  await field(ALIAS).setValue('')
+  await click('Activer')
+  expect(service.asked.map(([, body]) => (body as { name: string }).name)).toEqual(['ma.maison.duckdns.org', ''])
+
+  await field(ALIAS).setValue(' Maison.duckdns.org ')
+  expect(field(ALIAS).element.value).toBe('maison')
+  const saved = { ...filledIn, dns: 'duckdns', name: 'maison.duckdns.org', zone: null } as const
+  service.settings = { http_port: 8080, has_password: false, secure: saved }
+  service.answer = () => [200, service.settings]
+  await click('Activer')
+  expect(service.asked.at(-1)![1]).toMatchObject({ name: 'maison.duckdns.org', zone: null })
+  expect(field(ALIAS).element.value).toBe('maison')
+  expect(secure().text()).not.toContain('L’adresse va changer')
+  await field(ALIAS).setValue('autre')
+  expect(secure().text()).toContain('L’adresse va changer')
 })
