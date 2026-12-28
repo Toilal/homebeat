@@ -30,7 +30,7 @@ use x509_parser::parse_x509_certificate;
 
 use super::*;
 use crate::{
-    access::tests::{PASSWORD, with_password},
+    access::tests::{PASSWORD, with_password, with_slow_password},
     control::Control,
     home::tests::home,
     settings::tests::secure,
@@ -119,7 +119,7 @@ impl Fake {
             certificate: short,
             address: short,
             opening: Duration::from_secs(10),
-            connections: 128,
+            strangers: 64,
         }
     }
 
@@ -433,6 +433,21 @@ impl Running {
     async fn ask(&self, stream: &mut TlsStream<TcpStream>, path: &str) {
         let request = format!("GET {path} HTTP/1.1\r\nhost: {}\r\n\r\n", self.config.name);
         stream.write_all(request.as_bytes()).await.unwrap();
+    }
+
+    /// Gives the connection it was done on, and the cookie.
+    async fn sign_in(&self) -> (TlsStream<TcpStream>, String) {
+        let body = json!({ "password": PASSWORD }).to_string();
+        let request = format!(
+            "POST /api/session HTTP/1.1\r\nhost: localhost\r\n\
+             content-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        let mut stream = self.connect().await;
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let answer = read_until(&mut stream, "\r\n\r\n").await;
+        let cookie = answer.split("set-cookie: ").nth(1).unwrap();
+        (stream, cookie.split(';').next().unwrap().to_owned())
     }
 
     /// Sends it in plain `http`, and reads until the connection is closed.
@@ -983,17 +998,7 @@ async fn from_the_internet_the_password_is_asked() {
     let mut page = running.get("/api/status").await;
     read_until(&mut page, "401 Unauthorized").await;
 
-    let body = json!({ "password": PASSWORD }).to_string();
-    let request = format!(
-        "POST /api/session HTTP/1.1\r\nhost: localhost\r\ncontent-type: application/json\r\n\
-         content-length: {}\r\n\r\n{body}",
-        body.len()
-    );
-    let mut stream = running.connect().await;
-    stream.write_all(request.as_bytes()).await.unwrap();
-    let answer = read_until(&mut stream, "\r\n\r\n").await;
-    let cookie = answer.split("set-cookie: ").nth(1).unwrap();
-    let cookie = cookie.split(';').next().unwrap();
+    let (_, cookie) = running.sign_in().await;
     let request = format!("GET /api/status HTTP/1.1\r\nhost: a\r\ncookie: {cookie}\r\n\r\n");
     let mut stream = running.connect().await;
     stream.write_all(request.as_bytes()).await.unwrap();
@@ -1139,39 +1144,109 @@ async fn a_connection_that_says_nothing_is_closed_and_holds_up_no_other() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn too_many_connections_are_closed_until_others_end() {
+async fn strangers_who_hold_connections_keep_nobody_out() {
     let fake = Fake::start().await;
     let folder = tempfile::tempdir().unwrap();
     let services = Services {
-        connections: 2,
+        strangers: 2,
         ..fake.services()
     };
-    let running = run_on(
-        &fake,
-        services,
-        &config(DESEC),
-        &folder.path().join("https"),
-    );
-    let first = running.connect().await;
-    let mut second = running.connect().await;
-    let mut third = TcpStream::connect(running.config.listen).await.unwrap();
-    let closed = timeout(Duration::from_secs(5), third.read(&mut [0])).await;
-    assert!(matches!(closed.unwrap(), Ok(0) | Err(_)), "it stays open");
-    running.ask(&mut second, "/health").await;
-    read_until(&mut second, "200 OK").await;
+    let config = settings::Https {
+        reach: Reach::Internet,
+        ..config(DESEC)
+    };
+    let running = run_on(&fake, services, &config, &folder.path().join("https"));
+    with_password(&running.home);
+    let (mut device, cookie) = running.sign_in().await;
+    let status = format!("GET /api/status HTTP/1.1\r\nhost: a\r\ncookie: {cookie}\r\n\r\n");
+    device.write_all(status.as_bytes()).await.unwrap();
+    read_until(&mut device, "\"signed_in\":true").await;
 
-    drop(first);
-    let start = Instant::now();
-    loop {
-        let mut next = TcpStream::connect(running.config.listen).await.unwrap();
-        let _ = next.write_all(b"GET / HTTP/1.1\r\nhost: a\r\n\r\n").await;
-        let mut answer = String::new();
-        if next.read_to_string(&mut answer).await.is_ok() && answer.contains("307") {
-            break;
-        }
-        assert!(start.elapsed().as_secs() < 5, "none is let in again");
-        sleep(Duration::from_millis(5)).await;
+    let mut strangers = Vec::new();
+    for _ in 0..4 {
+        let mut stranger = running.connect().await;
+        running.ask(&mut stranger, "/health").await;
+        read_until(&mut stranger, "200 OK").await;
+        running.ask(&mut stranger, "/api/status").await;
+        read_until(&mut stranger, "401 Unauthorized").await;
+        strangers.push(stranger);
     }
+    let mut silent = TcpStream::connect(config.listen).await.unwrap();
+    let mut newcomer = running.connect().await;
+    for stranger in &mut strangers[..3] {
+        let mut rest = Vec::new();
+        let read = stranger.read_to_end(&mut rest);
+        let ended = timeout(Duration::from_secs(5), read).await;
+        assert!(ended.is_ok(), "a stranger stays");
+    }
+    running.ask(&mut newcomer, "/health").await;
+    read_until(&mut newcomer, "200 OK").await;
+    let _others = [running.connect().await, running.connect().await];
+    let read = timeout(Duration::from_secs(5), silent.read(&mut [0])).await;
+    assert!(matches!(read, Ok(Ok(0) | Err(_))), "it stays open");
+
+    device.write_all(status.as_bytes()).await.unwrap();
+    read_until(&mut device, "\"signed_in\":true").await;
+
+    let mut page = running.connect().await;
+    let asked = format!("GET /health HTTP/1.1\r\nhost: a\r\ncookie: {cookie}\r\n\r\n");
+    page.write_all(asked.as_bytes()).await.unwrap();
+    read_until(&mut page, "200 OK").await;
+    for _ in 0..3 {
+        read_until(&mut running.get("/health").await, "200 OK").await;
+    }
+    page.write_all(asked.as_bytes()).await.unwrap();
+    read_until(&mut page, "200 OK").await;
+    running.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_password_is_checked_whatever_strangers_open() {
+    let fake = Fake::start().await;
+    let folder = tempfile::tempdir().unwrap();
+    let services = Services {
+        strangers: 2,
+        ..fake.services()
+    };
+    let config = settings::Https {
+        reach: Reach::Internet,
+        ..config(DESEC)
+    };
+    let running = run_on(&fake, services, &config, &folder.path().join("https"));
+    with_slow_password(&running.home);
+    let mut device = running.connect().await;
+    let body = json!({ "password": PASSWORD }).to_string();
+    let head = "POST /api/session HTTP/1.1\r\nhost: localhost\r\ncontent-type: application/json";
+    let asked = format!("{head}\r\ncontent-length: {}\r\n\r\n{body}", body.len());
+    device.write_all(asked.as_bytes()).await.unwrap();
+    sleep(Duration::from_millis(100)).await;
+    let mut strangers = Vec::new();
+    for _ in 0..4 {
+        strangers.push(TcpStream::connect(config.listen).await.unwrap());
+    }
+    let read = timeout(Duration::from_secs(5), strangers[0].read(&mut [0])).await;
+    assert!(matches!(read, Ok(Ok(0) | Err(_))), "it stays open");
+    read_until(&mut device, "401 Unauthorized").await;
+    running.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn at_home_no_page_is_closed_for_another() {
+    let fake = Fake::start().await;
+    let folder = tempfile::tempdir().unwrap();
+    let services = Services {
+        strangers: 1,
+        ..fake.services()
+    };
+    let file = folder.path().join("https");
+    let running = run_on(&fake, services, &config(DESEC), &file);
+    let mut page = running.get("/api/status").await;
+    read_until(&mut page, "200 OK").await;
+    for _ in 0..3 {
+        read_until(&mut running.get("/health").await, "200 OK").await;
+    }
+    running.ask(&mut page, "/api/status").await;
+    read_until(&mut page, "200 OK").await;
     running.stop().await;
 }
 

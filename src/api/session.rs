@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use axum::{
-    Json,
+    Extension, Json,
     body::{Body, to_bytes},
     extract::{FromRequestParts, Request, State},
     http::{
@@ -23,7 +23,7 @@ use super::{AppState, failure, settings::OwnPage};
 use crate::{
     access::{Key, Refused},
     home::{SIGNED_IN, now},
-    https::OverHttps,
+    https::{OverHttps, Place},
     settings::Reach,
 };
 
@@ -74,13 +74,20 @@ async fn sign_in(
     _: OwnPage,
     visitor: Visitor,
     State(state): State<AppState>,
+    place: Option<Extension<Place>>,
     Json(typed): Json<SignIn>,
 ) -> Response {
     if !visitor.asked {
         return StatusCode::CONFLICT.into_response();
     }
+    let aside = place.map(|Extension(place)| place.step_aside());
     match state.access.sign_in(typed.password).await {
-        Ok(held) => (StatusCode::NO_CONTENT, [(SET_COOKIE, cookie(&held))]).into_response(),
+        Ok(held) => {
+            if let Some(aside) = aside {
+                aside.leave();
+            }
+            (StatusCode::NO_CONTENT, [(SET_COOKIE, cookie(&held))]).into_response()
+        }
         Err(Refused::Wrong) => StatusCode::UNAUTHORIZED.into_response(),
         Err(Refused::Wait(left)) => {
             let seconds = left.as_secs() + 1;
@@ -157,6 +164,21 @@ fn held(headers: &HeaderMap) -> Option<&str> {
         .filter_map(|cookies| cookies.to_str().ok())
         .flat_map(|cookies| cookies.split(';'))
         .find_map(|cookie| cookie.trim().strip_prefix(COOKIE_NAME)?.strip_prefix('='))
+}
+
+/// Whatever is asked, a page included, those let in are not closed for strangers.
+pub async fn make_room(
+    State(state): State<AppState>,
+    visitor: Visitor,
+    request: Request,
+    next: Next,
+) -> Response {
+    if visitor.is_let_in(&state)
+        && let Some(place) = request.extensions().get::<Place>()
+    {
+        place.leave();
+    }
+    next.run(request).await
 }
 
 /// Lets in those the password is not asked to, and the devices signed in.

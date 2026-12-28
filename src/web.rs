@@ -18,7 +18,7 @@ use utoipa::{
 use utoipa_axum::router::OpenApiRouter;
 
 use crate::{
-    api::{self, AppState},
+    api::{self, AppState, make_room},
     control::Control,
     https::is_public,
     ui,
@@ -41,6 +41,7 @@ fn parts(control: Arc<Control>) -> (Router, OpenApi) {
     let router = router
         .route("/health", get(|| async { "ok" }))
         .fallback(ui::serve)
+        .layer(middleware::from_fn_with_state(state.clone(), make_room))
         .with_state(state);
     (router, doc)
 }
