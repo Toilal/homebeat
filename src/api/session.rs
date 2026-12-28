@@ -1,18 +1,21 @@
 //! Signing a device in, and who is let in from the internet.
 
+use std::time::Duration;
+
 use axum::{
     Json,
+    body::{Body, to_bytes},
     extract::{FromRequestParts, Request, State},
     http::{
         HeaderMap, HeaderValue, StatusCode,
         header::{COOKIE, RETRY_AFTER, SET_COOKIE},
         request::Parts,
     },
-    middleware::Next,
+    middleware::{Next, from_fn},
     response::{IntoResponse, Response},
 };
 use serde::{Deserialize, Serialize};
-use tokio::task::spawn_blocking;
+use tokio::{task::spawn_blocking, time::timeout};
 use utoipa::ToSchema;
 use utoipa_axum::{router::OpenApiRouter, routes};
 
@@ -27,6 +30,10 @@ use crate::{
 /// Browsers take that prefix over `https` only, for this very name.
 const COOKIE_NAME: &str = "__Host-homebeat";
 const DAY: i64 = 24 * 3600;
+/// Bytes: enough for the longest password, however it is written
+const LONGEST: usize = 4096;
+/// For a request to be given whole
+const PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 10 });
 
 #[derive(Deserialize, ToSchema)]
 struct SignIn {
@@ -41,7 +48,19 @@ struct Wait {
 }
 
 pub fn router() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new().routes(routes!(sign_in, sign_out))
+    OpenApiRouter::new()
+        .routes(routes!(sign_in, sign_out))
+        .route_layer(from_fn(small))
+}
+
+/// Anyone can ask here: what they send is short, and does not last.
+async fn small(request: Request, next: Next) -> Response {
+    let (head, body) = request.into_parts();
+    match timeout(PATIENCE, to_bytes(body, LONGEST)).await {
+        Ok(Ok(body)) => next.run(Request::from_parts(head, Body::from(body))).await,
+        Ok(Err(_)) => StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+        Err(_) => StatusCode::REQUEST_TIMEOUT.into_response(),
+    }
 }
 
 /// Signs this device in with the password of the home
@@ -331,6 +350,26 @@ mod tests {
             status(&app, "/api/devices", &held).await,
             StatusCode::UNAUTHORIZED
         );
+    }
+
+    #[tokio::test]
+    async fn what_is_sent_before_the_password_is_short_and_does_not_last() {
+        let (_, app) = app(Reach::Internet);
+        let longest = "é".repeat(200);
+        let wrong = sign_in(&app, &longest).await;
+        assert_eq!(wrong.status(), StatusCode::UNAUTHORIZED);
+        let too_long = sign_in(&app, &"a".repeat(LONGEST)).await;
+        assert_eq!(too_long.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+        let silence = futures_util::stream::pending::<Result<&'static [u8], std::io::Error>>();
+        let never_ending = Request::post("/api/session")
+            .header(HOST, "localhost")
+            .header(CONTENT_TYPE, "application/json")
+            .body(Body::from_stream(silence))
+            .unwrap();
+        let answer = timeout(PATIENCE * 3, app.oneshot(never_ending)).await;
+        let status = answer.unwrap().unwrap().status();
+        assert_eq!(status, StatusCode::REQUEST_TIMEOUT);
     }
 
     #[tokio::test]
