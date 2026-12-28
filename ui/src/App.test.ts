@@ -403,6 +403,27 @@ test('another name gives the simple address until its certificate is there', asy
   expect(app.find(`a[href="http://${location.hostname}:8080/parametres"]`).exists()).toBe(true)
 })
 
+test('an address that waits for the box or for the name is not said to be open', async () => {
+  service.https = { address: 'https://home.example.org:8443', expires: 4_000_000_000, failures: [] }
+  const home = { ...filledIn, public_port: null }
+  const internet = { ...home, reach: 'internet', public_port: 443 } as const
+  const asked = { http_port: 8080, has_password: true }
+  service.settings = { ...asked, secure: home }
+  await open('/parametres')
+  for (const [after, said] of [
+    [internet, 'https://home.example.org une fois que la règle de la box y mène'],
+    [{ ...internet, port: 9443 }, 'https://home.example.org une fois que la règle de la box'],
+    [{ ...home, port: 9443 }, 'https://home.example.org:9443 d’ici une heure'],
+    [home, 'maintenant à l’adresse https://home.example.org:8443'],
+  ] as const) {
+    service.settings = { ...asked, secure: after }
+    service.answer = () => [200, service.settings]
+    await secure().get('form').trigger('submit')
+    await flushPromises()
+    expect(app.text().replace(/\s+/g, ' ')).toContain(said)
+  }
+})
+
 test('from the internet, the simple address is the one of the machine', async () => {
   service.https = {
     address: `https://${location.hostname}`,

@@ -23,6 +23,9 @@ export const addressOf = (scheme: 'http' | 'https', name: string, port: number) 
 const addressOfSecure = ({ name, port, reach, public_port }: SecureAccess) =>
   addressOf('https', name, (reach === 'internet' && public_port) || port)
 
+/** What an address waits for before it opens */
+type Condition = 'certificate' | 'rule' | 'name'
+
 export const useSettingsStore = defineStore('settings', () => {
   const settings = ref<Settings>()
   const unreachable = ref(false)
@@ -31,7 +34,7 @@ export const useSettingsStore = defineStore('settings', () => {
   const saving = ref(false)
   const error = ref('')
   /** Where to open homebeat after a change that moved it: at once, or `later` in place of `now`. */
-  const move = ref<{ now?: string; later?: string }>()
+  const move = ref<{ now?: string; later?: string; once?: Condition }>()
   const status = useStatusStore()
   /** Kept once the secure access is off: the page may still be open there. */
   const localAddress = ref<string>()
@@ -108,11 +111,15 @@ export const useSettingsStore = defineStore('settings', () => {
         if (!before?.on || !after) return
         const isSameName = before.name === after.name
         const address = addressOfSecure(after)
-        if (address === addressOfSecure(before)) return move.value
+        const isReachSame = before.reach === after.reach
+        const isMoved = address !== addressOfSecure(before)
+        const needsRule = after.reach === 'internet' && before.port !== after.port
+        if (!isMoved && isReachSame && !needsRule) return move.value
         // Only a certificate there already opens it at once.
-        return hadCertificate && isSameName && before.staging === after.staging
-          ? { now: address }
-          : { later: address }
+        if (!hadCertificate || !isSameName || before.staging !== after.staging)
+          return { later: address, once: 'certificate' }
+        if (after.reach === 'internet') return { later: address, once: 'rule' }
+        return isReachSame ? { now: address } : { later: address, once: 'name' }
       },
     )
   }
