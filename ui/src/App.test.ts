@@ -1149,3 +1149,64 @@ test('only the alias is typed for DuckDNS', async () => {
   await field(ALIAS).setValue('autre')
   expect(secure().text()).toContain('L’adresse va changer')
 })
+
+const working = { address: 'https://home.example.org:8443', expires: 4_000_000_000, failures: [] }
+const isFolded = () => secure().get<HTMLElement>('#secure-access-form').element.style.display === 'none'
+
+test('the form gives way to a summary once the secure access works', async () => {
+  service.settings = { http_port: 8080, has_password: false, secure: filledIn }
+  service.https = { address: null, expires: null, failures: [] }
+  await open('/parametres')
+  expect(isFolded()).toBe(false)
+  service.https = working
+  tellChange()
+  await flushPromises()
+  expect(isFolded()).toBe(true)
+  expect(secure().text()).toContain('deSEC · home.example.org · de la maison seulement')
+
+  const saveSecure = async () => {
+    await secure().get('form').trigger('submit')
+    await flushPromises()
+  }
+  await click('Modifier')
+  expect(isFolded()).toBe(false)
+  await click('Replier')
+  expect(isFolded()).toBe(true)
+  await click('Modifier')
+  service.answer = () => [422, [{ field: 'port', reason: 'taken' }]]
+  await saveSecure()
+  expect(isFolded()).toBe(false)
+  service.answer = () => [500, null]
+  await saveSecure()
+  expect(isFolded()).toBe(false)
+  service.answer = () => [200, service.settings]
+  await saveSecure()
+  expect(isFolded()).toBe(true)
+
+  service.https = { ...working, failures: [{ step: 'address', message: 'no', retry: 4_000_000_000 }] }
+  tellChange()
+  await flushPromises()
+  expect(isFolded()).toBe(false)
+})
+
+test('the form stays open while it is being changed', async () => {
+  service.settings = { http_port: 8080, has_password: false, secure: filledIn }
+  service.https = { address: null, expires: null, failures: [] }
+  await open('/parametres')
+  for (const [label, typed] of [['Nom de homebeat', 'other.example.org'], ['Jeton', 's3cret']] as const) {
+    const before = field(label).element.value
+    await field(label).setValue(typed)
+    service.https = working
+    tellChange()
+    await flushPromises()
+    expect(isFolded()).toBe(false)
+    await field(label).setValue(before)
+    service.https = { address: null, expires: null, failures: [] }
+    tellChange()
+    await flushPromises()
+  }
+  service.https = working
+  tellChange()
+  await flushPromises()
+  expect(isFolded()).toBe(true)
+})

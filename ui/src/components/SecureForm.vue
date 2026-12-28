@@ -10,13 +10,14 @@ import { useSettingsStore } from '../stores/settings'
 import { useStatusStore } from '../stores/status'
 
 const props = defineProps<{ settings: Settings }>()
+const emit = defineEmits<{ saved: [] }>()
 
 const store = useSettingsStore()
 const saved = computed(() => props.settings.secure)
 const DUCKDNS = '.duckdns.org'
 const isDuckdns = computed(() => draft.value.dns === 'duckdns')
 const withoutDuckdns = (name: string) => name.trim().toLowerCase().replace(DUCKDNS, '')
-const { draft, settle } = draftOf(() => ({
+const { draft, edited, settle } = draftOf(() => ({
   dns: saved.value?.dns ?? ('desec' as Dns),
   name: saved.value?.dns === 'duckdns' ? '' : (saved.value?.name ?? ''),
   alias: saved.value?.dns === 'duckdns' ? withoutDuckdns(saved.value.name) : '',
@@ -29,6 +30,7 @@ const { draft, settle } = draftOf(() => ({
 const token = ref('')
 const password = ref('')
 const problems = ref<Problem[]>([])
+defineExpose({ edited: computed(() => edited.value || !!token.value || !!password.value) })
 
 const keepsToken = computed(() => saved.value?.has_token && saved.value.dns === draft.value.dns)
 const name = computed(() => {
@@ -183,6 +185,7 @@ async function save() {
   if (wrong) return lookUpTyped()
   token.value = password.value = ''
   await settle()
+  if (!store.error) emit('saved')
 }
 
 async function act(action: () => Promise<unknown>) {

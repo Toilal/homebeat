@@ -1,11 +1,14 @@
 <script setup lang="ts">
+import { mdiChevronDown, mdiChevronUp } from "@mdi/js";
+import { computed, nextTick, ref, useTemplateRef, watch } from "vue";
+
 import type { Https, Rule, Settings, Step } from "../api/generated";
 import { dateTime } from "../dates";
 import BoxRule from "./BoxRule.vue";
 import QrCode from "./QrCode.vue";
 import SecureForm from "./SecureForm.vue";
 
-defineProps<{
+const props = defineProps<{
   https?: Https | null;
   rule?: Rule | null;
   settings?: Settings;
@@ -16,6 +19,36 @@ const FAILURES: Record<Step, string> = {
   certificate: "Le certificat n’a pas pu être obtenu.",
   listen: "Le port ne peut pas être ouvert.",
 };
+
+const works = computed(
+  () =>
+    !!props.https?.address &&
+    !props.https.failures.length &&
+    props.rule?.state !== "taken",
+);
+const summary = computed(() => {
+  const secure = props.settings?.secure;
+  if (!secure) return "";
+  return [
+    secure.dns === "desec" ? "deSEC" : "DuckDNS",
+    secure.name,
+    secure.reach === "internet" ? "ouvert à internet" : "de la maison seulement",
+  ].join(" · ");
+});
+
+const form = useTemplateRef("form");
+const fields = useTemplateRef<HTMLElement>("fields");
+const toggle = useTemplateRef("toggle");
+
+/** The form gives way to a summary once the access works, unless it is being changed. */
+const opened = ref(false);
+const folded = computed(() => works.value && !opened.value);
+watch(works, async (now) => {
+  const hadFocus = fields.value?.contains(document.activeElement);
+  opened.value = now && !!form.value?.edited;
+  await nextTick();
+  if (folded.value && hadFocus) toggle.value?.$el.focus();
+});
 </script>
 
 <template>
@@ -99,7 +132,28 @@ const FAILURES: Record<Step, string> = {
         réessaie toutes les 5 minutes ; vous pouvez aussi retirer la règle vous-même
         sur la box.
       </v-alert>
-      <SecureForm v-if="settings" :settings class="mt-6" />
+      <template v-if="settings">
+        <div
+          v-if="works"
+          class="d-flex flex-wrap align-center justify-space-between ga-2 mt-6"
+        >
+          <p>{{ summary }}</p>
+          <v-btn
+            ref="toggle"
+            variant="tonal"
+            color="primary"
+            :append-icon="folded ? mdiChevronDown : mdiChevronUp"
+            :aria-expanded="!folded"
+            aria-controls="secure-access-form"
+            @click="opened = !opened"
+          >
+            {{ folded ? "Modifier" : "Replier" }}
+          </v-btn>
+        </div>
+        <div v-show="!folded" id="secure-access-form" ref="fields" class="mt-6">
+          <SecureForm ref="form" :settings @saved="opened = false" />
+        </div>
+      </template>
     </v-card-text>
   </v-card>
 </template>

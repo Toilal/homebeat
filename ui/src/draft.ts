@@ -1,4 +1,4 @@
-import { nextTick, ref, watch, type Ref } from 'vue'
+import { computed, nextTick, ref, watch, type Ref } from 'vue'
 
 /** What is typed in a form. It follows what is saved until something else is typed. */
 export function draftOf<T extends object>(saved: () => T) {
@@ -17,5 +17,6 @@ export function draftOf<T extends object>(saved: () => T) {
     await nextTick()
     follow(saved())
   }
-  return { draft, settle }
+  const edited = computed(() => JSON.stringify(draft.value) !== JSON.stringify(saved()))
+  return { draft, edited, settle }
 }
