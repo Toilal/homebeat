@@ -13,6 +13,7 @@ import {
 } from '../api/generated'
 import { ApiError } from '../api/request'
 import { latest } from '../latest'
+import { useStatusStore } from './status'
 
 /** Without the port when it is the usual one. */
 export const addressOf = (scheme: 'http' | 'https', name: string, port: number) =>
@@ -25,8 +26,9 @@ export const useSettingsStore = defineStore('settings', () => {
   const refused = ref(false)
   const saving = ref(false)
   const error = ref('')
-  /** Where to open homebeat after a change that moved it. */
-  const moved = ref('')
+  /** Where to open homebeat after a change that moved it: at once, or `later` in place of `now`. */
+  const moved = ref<{ now: string; later?: string }>()
+  const status = useStatusStore()
   const start = latest()
 
   async function load() {
@@ -46,7 +48,7 @@ export const useSettingsStore = defineStore('settings', () => {
   /** Gives what is wrong in the fields, or none once it is done. */
   async function change(
     action: () => Promise<Settings>,
-    move: (before: Settings, after: Settings) => string | undefined,
+    move: (before: Settings, after: Settings) => typeof moved.value = () => moved.value,
   ): Promise<Problem[] | undefined> {
     const before = settings.value
     if (saving.value || !before) return []
@@ -57,7 +59,7 @@ export const useSettingsStore = defineStore('settings', () => {
       // An answer asked for before the change would bring the old settings back.
       start()
       settings.value = after
-      moved.value = move(before, after) ?? moved.value
+      moved.value = move(before, after)
       return undefined
     } catch (cause) {
       if (cause instanceof ApiError && cause.status === 422) return JSON.parse(cause.body)
@@ -75,25 +77,35 @@ export const useSettingsStore = defineStore('settings', () => {
     change(
       () => setHttpPort({ port }),
       (before, after) =>
-        httpAddress(before) === httpAddress(after) ? undefined : httpAddress(after),
+        httpAddress(before) === httpAddress(after)
+          ? moved.value
+          : { now: httpAddress(after) },
     )
 
-  const saveSecure = (secure: NewSecureAccess) =>
-    change(
+  function saveSecure(secure: NewSecureAccess) {
+    const hadCertificate = Boolean(status.status?.https?.address)
+    return change(
       () => setSecure(secure),
-      ({ secure: before }, { secure: after }) => {
+      (all, now) => {
+        const [before, after] = [all.secure, now.secure]
         if (!before?.on || !after) return
-        const isSame = before.name === after.name && before.port === after.port
-        return isSame ? undefined : addressOf('https', after.name, after.port)
+        const isSameName = before.name === after.name
+        if (isSameName && before.port === after.port) return moved.value
+        const address = addressOf('https', after.name, after.port)
+        // Only a certificate there already opens it at once.
+        return hadCertificate && isSameName && before.staging === after.staging
+          ? { now: address }
+          : { now: httpAddress(now), later: address }
       },
     )
+  }
 
   const turnOff = () =>
     change(turnSecureOff, (_before, after) =>
-      location.protocol === 'https:' ? httpAddress(after) : '',
+      location.protocol === 'https:' ? { now: httpAddress(after) } : undefined,
     )
 
-  const forget = () => change(forgetToken, () => undefined)
+  const forget = () => change(forgetToken)
 
   return {
     settings,

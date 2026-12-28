@@ -44,8 +44,15 @@ const chosen = computed({
     Pour changer les autres réglages, ouvrez homebeat par l’adresse IP de sa machine.
   </v-alert>
   <v-alert v-if="settings.moved" type="info" variant="tonal" class="any-wrap mt-6">
-    homebeat s’ouvre maintenant à l’adresse
-    <a :href="`${settings.moved}/parametres`">{{ settings.moved }}</a>.
+    <p v-if="settings.moved.later">
+      L’accès sécurisé s’ouvrira à l’adresse {{ settings.moved.later }} une fois son certificat
+      obtenu, dans quelques minutes. D’ici là, suivez-le à l’adresse
+      <a :href="`${settings.moved.now}/parametres`">{{ settings.moved.now }}</a>.
+    </p>
+    <p v-else>
+      homebeat s’ouvre maintenant à l’adresse
+      <a :href="`${settings.moved.now}/parametres`">{{ settings.moved.now }}</a>.
+    </p>
   </v-alert>
   <v-alert v-if="settings.error" type="error" variant="tonal" class="mt-6">
     {{ settings.error }}
