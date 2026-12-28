@@ -1076,18 +1076,47 @@ test('a token is looked up again once deSEC answers', async () => {
 })
 
 test('what one token gave goes with it', async () => {
-  service.domains = (token) => [200, token === 'c' ? ['c.example', 'd.example'] : [`${token}.example`]]
+  const several: Record<string, string[]> = { c: ['c.example', 'd.example'], none: [] }
+  service.domains = (token) => [200, several[token!] ?? [`${token}.example`]]
   await open('/parametres')
   await typeToken('a')
   await typeToken('b')
   expect(typedIn()).toEqual(['b.example', 'homebeat.b.example'])
-  await typeToken('c')
-  expect(typedIn()).toEqual(['', ''])
+  for (const without of ['c', 'none']) {
+    await typeToken('b')
+    await typeToken(without)
+    expect(typedIn()).toEqual(['', ''])
+  }
   await typeToken('b')
+  for (const refusal of [[422, [{ field: 'password', reason: 'missing' }]], [500, null]] as const) {
+    service.answer = () => [...refusal]
+    await click('Activer')
+    await typeToken('a')
+    expect(typedIn()).toEqual(['a.example', 'homebeat.a.example'])
+    await typeToken('b')
+    expect(typedIn()).toEqual(['b.example', 'homebeat.b.example'])
+  }
   const saved = { ...filledIn, name: 'homebeat.b.example', zone: 'b.example' }
   service.settings = { http_port: 8080, has_password: false, secure: saved }
   service.answer = () => [200, service.settings]
   await click('Activer')
   await typeToken('a')
   expect(typedIn()).toEqual(['b.example', 'homebeat.b.example'])
+  await pick('DuckDNS')
+  await pick('deSEC')
+  expect(typedIn()).toEqual(['b.example', 'homebeat.b.example'])
+})
+
+test('a lookup cut short by a save that is refused starts again', async () => {
+  service.domains = (token) => (token === 'b' ? new Promise(() => {}) : [200, ['a.example']])
+  await open('/parametres')
+  await typeToken('a')
+  await typeToken('b')
+  service.domains = () => [200, ['b.example']]
+  service.answer = () => [422, [{ field: 'password', reason: 'missing' }]]
+  await click('Activer')
+  expect(service.tokens).toEqual(['a', 'b', 'b'])
+  expect(typedIn()).toEqual(['b.example', 'homebeat.b.example'])
+  await click('Activer')
+  expect(service.tokens.length).toBe(3)
 })

@@ -67,7 +67,7 @@ const zoneHint = computed(() => {
   if (state.value === 'found' && found.value.length > 1 && !draft.value.zone) return 'several'
   return state.value === 'idle' || state.value === 'found' ? 'typed' : state.value
 })
-/** What homebeat filled in by itself, as long as nothing else is typed. */
+/** What homebeat last filled in by itself. */
 let given = { zone: '', name: '' }
 let lookedUp = ''
 let isPasted = false
@@ -76,15 +76,21 @@ function forgetTokenProblems() {
   problems.value = problems.value.filter(({ field }) => field !== 'token')
 }
 
+/** Empty, or filled in by homebeat and not saved since: another can take its place. */
+function isFree(field: 'zone' | 'name') {
+  const typed = draft.value[field]
+  return !typed || (typed === given[field] && typed !== saved.value?.[field])
+}
+
 function pickZone(zone: string) {
   draft.value.zone = zone
-  if (found.value.includes(zone) && (!draft.value.name || draft.value.name === given.name))
+  if (found.value.includes(zone) && isFree('name'))
     draft.value.name = given.name = `homebeat.${zone}`
 }
 
 function takeBackGiven() {
-  if (draft.value.zone === given.zone) draft.value.zone = ''
-  if (draft.value.name === given.name) draft.value.name = ''
+  if (isFree('zone')) draft.value.zone = ''
+  if (isFree('name')) draft.value.name = ''
   given = { zone: '', name: '' }
 }
 
@@ -94,7 +100,7 @@ async function lookUpWith(typed: string | null) {
   problems.value.push(...(await lookUp(typed)))
   if (state.value === 'unavailable') lookedUp = ''
   if (state.value !== 'found') return
-  if (draft.value.zone && draft.value.zone !== given.zone) return
+  if (!isFree('zone')) return
   takeBackGiven()
   const zone = domainFor(draft.value.name, found.value)
   if (!zone) return
@@ -149,8 +155,8 @@ const portHint = computed(() => {
 const overHttp = location.protocol === 'http:'
 
 async function save() {
+  const wasLooking = state.value === 'looking'
   cancel()
-  given = { zone: '', name: '' }
   const { dns, name, zone, port, staging, reach, publicPort } = draft.value
   const wrong = await store.saveSecure({
     dns,
@@ -164,7 +170,8 @@ async function save() {
     password: (onInternet.value && password.value) || null,
   })
   problems.value = wrong ?? []
-  if (wrong) return
+  if (wasLooking) lookedUp = ''
+  if (wrong) return lookUpTyped()
   token.value = password.value = ''
   await settle()
 }
