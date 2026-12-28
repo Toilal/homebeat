@@ -90,14 +90,16 @@ fn alone_in(folder: &Path) -> Result<File, String> {
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let arguments = Arguments::parse(env::args_os().skip(1))?;
     let _alone = alone_in(&arguments.folder)?;
+    let database = arguments.folder.join("homebeat.db");
     let old = arguments.folder.join("homebeat.toml");
     if old.exists() {
         eprintln!(
-            "{} is not read: everything is set in the settings page",
-            old.display()
+            "{} is not read: everything is set in the settings page. The devices are in {}: \
+             if that file named another database, move it there",
+            old.display(),
+            database.display()
         );
     }
-    let database = arguments.folder.join("homebeat.db");
     let home = Arc::new(Home::new(Store::open(&database)?)?);
 
     let mut terminate = signal(SignalKind::terminate())?;
