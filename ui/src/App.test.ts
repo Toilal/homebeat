@@ -367,6 +367,16 @@ test('another port for the secure access warns, then gives the address to open',
   expect(secure().text()).toContain('cinq par semaine')
 })
 
+test('test certificates warn that they replace the one in use', async () => {
+  service.settings = { http_port: 8080, secure: filledIn }
+  await open('/parametres')
+  await secure().get('input[type=checkbox]').setValue(true)
+  expect(secure().text()).toContain('ne s’ouvriront plus avec un certificat de test')
+  expect(secure().text()).not.toContain('L’adresse va changer')
+  await secure().get('input[type=checkbox]').setValue(false)
+  expect(secure().text()).not.toContain('Un autre certificat')
+})
+
 test('another name gives the simple address until its certificate is there', async () => {
   service.https = { address: 'https://home.example.org:8443', expires: 4_000_000_000, failures: [] }
   service.settings = { http_port: 8080, secure: filledIn }
