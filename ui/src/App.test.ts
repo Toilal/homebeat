@@ -390,6 +390,23 @@ test('the token is changed from the secure address once it works', async () => {
   await open('/parametres')
   expect(app.findAll('label').map((label) => label.text())).not.toContain('Jeton')
   expect(secure().get('form a').attributes('href')).toBe(`${token_address}/parametres`)
+
+  service.answer = () => [422, [{ field: 'token', reason: 'missing' }]]
+  await secure().get('form').trigger('submit')
+  await flushPromises()
+  expect(secure().text()).toContain('Donnez le jeton de ce service.')
+})
+
+test('a token typed before its field went away is not sent', async () => {
+  service.settings = { http_port: 8080, secure: filledIn }
+  await open('/parametres')
+  await field('Jeton').setValue('s3cret')
+  service.settings = { ...service.settings, token_address: 'https://home.example.org:8443' }
+  tellChange()
+  await flushPromises()
+  await secure().get('form').trigger('submit')
+  await flushPromises()
+  expect(service.asked[0]![1]).toMatchObject({ token: null })
 })
 
 test('the http port moves, and the page gives the new address', async () => {

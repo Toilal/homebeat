@@ -33,7 +33,7 @@ async function save() {
     dns,
     name,
     zone: dns === 'desec' && zone ? zone : null,
-    token: token.value || null,
+    token: (!props.settings.token_address && token.value) || null,
     port: portOf(port),
     staging,
   })
@@ -82,10 +82,13 @@ async function act(action: () => Promise<unknown>) {
       spellcheck="false"
       :error-messages="textsOf(problems, 'zone')"
     />
-    <p v-if="settings.token_address" class="mb-4">
+    <div v-if="settings.token_address" class="mb-4">
+      <p v-for="text in textsOf(problems, 'token')" :key="text" class="text-error" role="alert">
+        {{ text }}
+      </p>
       {{ keepsToken ? 'Le jeton est enregistré. Il' : 'Le jeton' }} ne se change que depuis
       <a :href="`${settings.token_address}/parametres`" class="text-primary">l’adresse sécurisée</a>.
-    </p>
+    </div>
     <v-text-field
       v-else
       v-model="token"
