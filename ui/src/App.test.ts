@@ -3,6 +3,7 @@ import { createPinia } from 'pinia'
 import { encode } from 'uqr'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
+import { useDevicesStore } from './stores/devices'
 import type { Device, Discovery, Https, Settings } from './api/generated'
 import App from './App.vue'
 import { router } from './router'
@@ -755,6 +756,26 @@ test('a device signed out elsewhere is asked the password', async () => {
   await flushPromises()
   expect(app.text()).toContain('Se connecter')
   expect(app.text()).not.toContain('Prise 1')
+})
+
+test('what failed on a device is not told to who is signed out', async () => {
+  service.password = 'correct horse battery'
+  service.signedIn = true
+  service.added = [plug]
+  await open('/')
+  useDevicesStore().error = 'Prise 1 n’a pas pu être retiré.'
+  await flushPromises()
+  expect(app.text()).toContain('Prise 1 n’a')
+  service.signedIn = false
+  tellChange()
+  await flushPromises()
+  useDevicesStore().error = 'Prise 1 n’a pas pu être retiré.'
+  await flushPromises()
+  expect(app.text()).not.toContain('Prise 1')
+  await field('Mot de passe de la maison').setValue(service.password)
+  await app.get('form').trigger('submit')
+  await flushPromises()
+  expect(app.text()).not.toContain('Prise 1 n’a')
 })
 
 test('a password refused for a while, or not looked at, says why', async () => {

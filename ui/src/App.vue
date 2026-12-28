@@ -34,6 +34,7 @@ let stopTheme = () => {}
 watch(
   () => status.locked,
   (locked) => {
+    devices.error = ''
     stopFollowing()
     stopFollowing = locked ? () => {} : follow(load)
   },
@@ -78,7 +79,7 @@ onUnmounted(() => {
         <v-alert v-if="status.unreachable" type="error" variant="tonal" class="mb-4">
           Le service ne répond pas.
         </v-alert>
-        <v-alert v-if="devices.error" type="error" variant="tonal" class="any-wrap mb-4">
+        <v-alert v-if="devices.error && !status.locked" type="error" variant="tonal" class="any-wrap mb-4">
           {{ devices.error }}
         </v-alert>
         <SignIn v-if="status.locked" :entered="status.load" />
