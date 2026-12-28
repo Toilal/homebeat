@@ -9,6 +9,7 @@ import {
   turnSecureOff,
   type NewSecureAccess,
   type Problem,
+  type SecureAccess,
   type Settings,
 } from '../api/generated'
 import { ApiError } from '../api/request'
@@ -18,6 +19,9 @@ import { useStatusStore } from './status'
 /** Without the port when it is the usual one. */
 export const addressOf = (scheme: 'http' | 'https', name: string, port: number) =>
   new URL(`${scheme}://${name}:${port}`).origin
+
+const addressOfSecure = ({ name, port, reach, public_port }: SecureAccess) =>
+  addressOf('https', name, (reach === 'internet' && public_port) || port)
 
 export const useSettingsStore = defineStore('settings', () => {
   const settings = ref<Settings>()
@@ -90,8 +94,8 @@ export const useSettingsStore = defineStore('settings', () => {
         const [before, after] = [all.secure, now.secure]
         if (!before?.on || !after) return
         const isSameName = before.name === after.name
-        if (isSameName && before.port === after.port) return moved.value
-        const address = addressOf('https', after.name, after.port)
+        const address = addressOfSecure(after)
+        if (address === addressOfSecure(before)) return moved.value
         // Only a certificate there already opens it at once.
         return hadCertificate && isSameName && before.staging === after.staging
           ? { now: address }

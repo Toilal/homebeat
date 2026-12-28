@@ -506,6 +506,7 @@ dependencies = [
  "instant-acme",
  "mdns-sd",
  "rcgen",
+ "ring",
  "rusqlite",
  "rust-embed",
  "rustls",

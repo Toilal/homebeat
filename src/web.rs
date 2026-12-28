@@ -1,6 +1,16 @@
-use std::sync::Arc;
+use std::{
+    net::{IpAddr, Ipv4Addr, SocketAddr},
+    sync::Arc,
+};
 
-use axum::{Router, routing::get};
+use axum::{
+    Router,
+    extract::{ConnectInfo, Request},
+    http::StatusCode,
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    routing::get,
+};
 use utoipa::{
     OpenApi as _,
     openapi::{Info, OpenApi},
@@ -10,6 +20,7 @@ use utoipa_axum::router::OpenApiRouter;
 use crate::{
     api::{self, AppState},
     control::Control,
+    https::is_public,
     ui,
 };
 
@@ -21,27 +32,54 @@ pub fn router(control: Arc<Control>) -> Router {
 }
 
 fn parts(control: Arc<Control>) -> (Router, OpenApi) {
+    let state = AppState::new(control);
     let mut doc = ApiDoc::openapi();
     doc.info = Info::new("homebeat", "1");
     let (router, doc) = OpenApiRouter::with_openapi(doc)
-        .nest("/api", api::router())
+        .nest("/api", api::router(&state))
         .split_for_parts();
     let router = router
         .route("/health", get(|| async { "ok" }))
         .fallback(ui::serve)
-        .with_state(AppState::new(control));
+        .with_state(state);
     (router, doc)
 }
 
+/// Refuses those who come from the internet: a rule of the box may lead them here.
+pub fn for_the_home(app: Router) -> Router {
+    app.layer(middleware::from_fn(from_the_home))
+}
+
+async fn from_the_home(
+    ConnectInfo(from): ConnectInfo<SocketAddr>,
+    request: Request,
+    next: Next,
+) -> Response {
+    match from.ip().to_canonical() {
+        IpAddr::V4(from) if is_stranger(from) => StatusCode::FORBIDDEN.into_response(),
+        _ => next.run(request).await,
+    }
+}
+
+fn is_stranger(from: Ipv4Addr) -> bool {
+    #[cfg(test)]
+    if from == tests::STRANGER {
+        return true;
+    }
+    is_public(from)
+}
+
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use std::{env, fs};
 
     use axum::{
         body::{Body, to_bytes},
+        extract::connect_info::MockConnectInfo,
         http::{Request, StatusCode},
     };
     use http_body_util::BodyExt;
+    use tokio::net::{TcpSocket, TcpStream};
     use tower::ServiceExt;
 
     use super::*;
@@ -49,6 +87,17 @@ mod tests {
         Discovery, Home,
         tests::{home, plug},
     };
+
+    /// An address of this machine that plays one of the internet.
+    pub const STRANGER: Ipv4Addr = Ipv4Addr::new(127, 0, 0, 2);
+
+    /// Connects from there to a port of this machine.
+    pub async fn come_from_the_internet(port: u16) -> TcpStream {
+        let socket = TcpSocket::new_v4().unwrap();
+        socket.bind((STRANGER, 0).into()).unwrap();
+        let home = (Ipv4Addr::LOCALHOST, port).into();
+        socket.connect(home).await.unwrap()
+    }
 
     fn control(home: &Arc<Home>) -> Arc<Control> {
         Control::new(home.clone(), None).0
@@ -74,6 +123,25 @@ mod tests {
     #[tokio::test]
     async fn the_health_check_answers() {
         assert_eq!(get("/health").await, (StatusCode::OK, "ok".to_owned()));
+    }
+
+    #[tokio::test]
+    async fn who_comes_from_the_internet_is_refused_where_only_the_home_is_let_in() {
+        let app = for_the_home(router(control(&Arc::new(home()))));
+        for (from, expected) in [
+            ("203.0.113.9:1000", StatusCode::FORBIDDEN),
+            ("[::ffff:203.0.113.9]:1000", StatusCode::FORBIDDEN),
+            ("192.168.1.2:1000", StatusCode::OK),
+            ("127.0.0.1:1000", StatusCode::OK),
+        ] {
+            let from: SocketAddr = from.parse().unwrap();
+            let app = app.clone().layer(MockConnectInfo(from));
+            for path in ["/health", "/api/status"] {
+                let request = Request::get(path).body(Body::empty()).unwrap();
+                let response = app.clone().oneshot(request).await.unwrap();
+                assert_eq!(response.status(), expected, "{path} from {from}");
+            }
+        }
     }
 
     #[tokio::test]

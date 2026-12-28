@@ -9,11 +9,15 @@ use tokio::sync::watch;
 use utoipa::ToSchema;
 
 use crate::{
+    access::{Key, Password},
     device::{Device, Found},
     https::Https,
     settings::Settings,
     store::Store,
 };
+
+/// How long a device stays signed in without being used, in seconds
+pub const SIGNED_IN: i64 = 90 * 24 * 3600;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -45,6 +49,8 @@ struct Inner {
     found: BTreeMap<String, Found>,
     discovery: Discovery,
     settings: Settings,
+    /// The devices signed in, and when each was last used
+    sessions: BTreeMap<Key, i64>,
     https: Option<Https>,
 }
 
@@ -52,6 +58,7 @@ impl Home {
     pub fn new(store: Store) -> Result<Self, String> {
         let added = store.devices().map_err(|error| error.to_string())?;
         let settings = store.settings()?;
+        let sessions = store.sessions().map_err(|error| error.to_string())?;
         Ok(Self {
             inner: Mutex::new(Inner {
                 store,
@@ -59,6 +66,7 @@ impl Home {
                 found: BTreeMap::new(),
                 discovery: Discovery::Searching,
                 settings,
+                sessions: sessions.into_iter().collect(),
                 https: None,
             }),
             changes: watch::Sender::new(Some(0)),
@@ -176,11 +184,61 @@ impl Home {
         self.lock().settings.clone()
     }
 
+    /// Another password signs every device out.
     pub fn save_settings(&self, settings: Settings) -> Result<(), String> {
         let mut inner = self.lock();
-        inner.store.save_settings(&settings)?;
+        let sign_out = inner.settings.password != settings.password;
+        inner.store.save_settings(&settings, sign_out)?;
+        if sign_out {
+            inner.sessions.clear();
+        }
         inner.settings = settings;
         self.changed();
+        Ok(())
+    }
+
+    /// Unless the password given is no longer the one of the home.
+    pub fn sign_in(&self, password: &Password, key: Key) -> Result<bool, String> {
+        let mut inner = self.lock();
+        if inner.settings.password.as_ref() != Some(password) {
+            return Ok(false);
+        }
+        let now = now();
+        let over: Vec<_> = inner
+            .sessions
+            .iter()
+            .filter(|(_, last_use)| is_over(**last_use, now))
+            .map(|(key, _)| *key)
+            .collect();
+        for key in over {
+            inner.forget(key)?;
+        }
+        inner.used(key, now)?;
+        Ok(true)
+    }
+
+    /// When a device was last used, if it is signed in.
+    pub fn last_use(&self, key: Key) -> Option<i64> {
+        let last_use = self.lock().sessions.get(&key).copied();
+        last_use.filter(|last_use| !is_over(*last_use, now()))
+    }
+
+    /// Tells whether the device is still signed in.
+    pub fn used(&self, key: Key) -> Result<bool, String> {
+        let mut inner = self.lock();
+        let is_signed_in = inner.sessions.contains_key(&key);
+        if is_signed_in {
+            inner.used(key, now())?;
+        }
+        Ok(is_signed_in)
+    }
+
+    pub fn sign_out(&self, key: Key) -> Result<(), String> {
+        let mut inner = self.lock();
+        if inner.sessions.contains_key(&key) {
+            inner.forget(key)?;
+            self.changed();
+        }
         Ok(())
     }
 
@@ -245,6 +303,24 @@ impl Inner {
             eprintln!("cannot save the devices: {error}");
         }
     }
+
+    fn used(&mut self, key: Key, now: i64) -> Result<(), String> {
+        let saved = self.store.save_session(key, now);
+        saved.map_err(|error| error.to_string())?;
+        self.sessions.insert(key, now);
+        Ok(())
+    }
+
+    fn forget(&mut self, key: Key) -> Result<(), String> {
+        let removed = self.store.remove_session(key);
+        removed.map_err(|error| error.to_string())?;
+        self.sessions.remove(&key);
+        Ok(())
+    }
+}
+
+fn is_over(last_use: i64, now: i64) -> bool {
+    now - last_use >= SIGNED_IN
 }
 
 fn by_id<T>(items: Vec<T>, id: impl Fn(&T) -> &String) -> BTreeMap<String, T> {
@@ -281,6 +357,13 @@ pub mod tests {
         Home::new(Store::in_memory()).unwrap()
     }
 
+    impl Home {
+        /// As if a device was last used then.
+        pub fn last_used(&self, key: Key, then: i64) {
+            self.lock().used(key, then).unwrap();
+        }
+    }
+
     fn stored(home: &Home) -> Vec<Device> {
         home.lock().store.devices().unwrap()
     }
@@ -302,6 +385,37 @@ pub mod tests {
         assert_eq!(home.remove("shellyplugmg3-1"), Ok(true));
         assert_eq!((home.discovered().len(), home.devices().len()), (1, 0));
         assert_eq!(home.remove("shellyplugmg3-1"), Ok(false));
+    }
+
+    #[test]
+    fn a_device_signed_in_stays_so_after_a_restart_until_it_signs_out() {
+        let home = home();
+        let password = Password::new("correct horse battery").unwrap();
+        let settings = Settings {
+            password: Some(password.clone()),
+            ..home.settings()
+        };
+        assert_eq!(home.sign_in(&password, Key([1; 32])), Ok(false));
+        home.save_settings(settings).unwrap();
+        for key in 1..=3 {
+            assert_eq!(home.sign_in(&password, Key([key; 32])), Ok(true));
+        }
+        home.last_used(Key([3; 32]), now() - SIGNED_IN);
+        home.sign_out(Key([2; 32])).unwrap();
+        let home = restarted(home);
+        assert!(home.last_use(Key([1; 32])).is_some());
+        assert!(home.last_use(Key([2; 32])).is_none());
+        assert!(home.last_use(Key([3; 32])).is_none());
+        assert_eq!(home.used(Key([2; 32])), Ok(false));
+
+        home.sign_in(&password, Key([4; 32])).unwrap();
+        assert_eq!(home.lock().store.sessions().unwrap().len(), 2);
+        let other = Settings {
+            password: Password::new("another password").ok(),
+            ..home.settings()
+        };
+        home.save_settings(other).unwrap();
+        assert!(home.lock().store.sessions().unwrap().is_empty());
     }
 
     #[test]

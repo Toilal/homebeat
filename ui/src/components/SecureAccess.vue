@@ -32,8 +32,11 @@ const FAILURES: Record<Step, string> = {
             class="qr d-block my-2"
           />
           <p class="mb-4">
-            Scannez ce code avec un téléphone connecté au réseau de la maison
-            pour y ouvrir homebeat.
+            {{
+              https.internet
+                ? "Scannez ce code avec un téléphone pour y ouvrir homebeat."
+                : "Scannez ce code avec un téléphone connecté au réseau de la maison pour y ouvrir homebeat."
+            }}
           </p>
         </template>
         <p v-else-if="!https.expires && !https.failures.length">
@@ -47,6 +50,20 @@ const FAILURES: Record<Step, string> = {
           }}
           {{ dateTime(https.expires) }}.
         </p>
+        <div v-if="https.internet" class="mt-4">
+          <p v-if="https.internet.public_address">
+            Ouverte à internet, à l’adresse publique
+            {{ https.internet.public_address }}.
+          </p>
+          <p v-else>Recherche de l’adresse publique de la box…</p>
+          <p class="mt-2">
+            Sur la box, menez le port {{ https.internet.public_port }} (TCP) au
+            port {{ https.internet.local_port }} de
+            {{ https.internet.local_address ?? "cette machine" }}, et
+            réservez-lui cette adresse locale. Chez certains fournisseurs, seuls
+            certains ports peuvent être ouverts.
+          </p>
+        </div>
         <v-alert
           v-for="failure in https.failures"
           :key="failure.step"
@@ -54,7 +71,13 @@ const FAILURES: Record<Step, string> = {
           variant="tonal"
           class="mt-4"
         >
-          <p>{{ FAILURES[failure.step] }}</p>
+          <p>
+            {{
+              https.internet && failure.step === "address"
+                ? "Le nom n’a pas pu être associé à l’adresse publique de la box."
+                : FAILURES[failure.step]
+            }}
+          </p>
           <p class="text-body-medium">
             Détail technique : <span lang="en">{{ failure.message }}</span>
           </p>

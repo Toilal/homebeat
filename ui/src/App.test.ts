@@ -28,6 +28,7 @@ const filledIn = {
   has_token: true,
   port: 8443,
   staging: false,
+  reach: 'home',
 } as const
 
 let service: {
@@ -40,6 +41,9 @@ let service: {
   answer: (asked: string, body: unknown) => [number, unknown]
   asked: [string, unknown][]
   broken: boolean
+  /** The password asked, and whether this device gave it. */
+  password?: string
+  signedIn: boolean
 }
 let tellChange: () => void
 let app: ReturnType<typeof mount>
@@ -50,10 +54,11 @@ beforeEach(() => {
     added: [],
     discovered: [],
     discovery: 'running',
-    settings: { http_port: 8080 },
+    settings: { http_port: 8080, has_password: false },
     answer: () => [200, service.settings],
     asked: [],
     broken: false,
+    signedIn: false,
   }
   localStorage.clear()
   const system = Object.assign(new EventTarget(), { matches: false })
@@ -84,9 +89,16 @@ beforeEach(() => {
     },
   )
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (url === '/api/session') {
+      if (init.method === 'DELETE') service.signedIn = false
+      else if (JSON.parse(String(init.body)).password === service.password) service.signedIn = true
+      else return new Response('', { status: 401 })
+      return new Response(null, { status: 204 })
+    }
+    if (service.password && !service.signedIn) return new Response('', { status: 401 })
     if (url === '/api/status') {
-      const { discovery, https = null } = service
-      return Response.json({ version: '1', uptime_seconds: 1, discovery, https })
+      const { discovery, https = null, signedIn: signed_in } = service
+      return Response.json({ version: '1', uptime_seconds: 1, discovery, https, signed_in })
     }
     if (url.startsWith('/api/settings')) {
       if (init.method === 'GET') return Response.json(service.settings)
@@ -313,11 +325,11 @@ test('the secure access is off until it is filled in', async () => {
   await field('Nom de homebeat').setValue('home.example.org')
   await field('Domaine créé chez deSEC').setValue('example.org')
   await field('Jeton').setValue('s3cret')
-  service.answer = () => [200, { http_port: 8080, secure: filledIn }]
+  service.answer = () => [200, { http_port: 8080, has_password: false, secure: filledIn }]
   await click('Activer')
   const { dns, name, zone, port, staging } = filledIn
   expect(service.asked).toEqual([
-    ['PUT /api/settings/secure', { dns, name, zone, token: 's3cret', port, staging }],
+    ['PUT /api/settings/secure', { dns, name, zone, token: 's3cret', port, staging, reach: 'home', public_port: null, password: null }],
   ])
   expect(field('Jeton').element.value).toBe('')
   expect(secure().text()).toContain('Enregistré : laissez vide pour le garder.')
@@ -350,13 +362,13 @@ test('what is wrong is said under its field, and stays typed', async () => {
 
 test('another port for the secure access warns, then gives the address to open', async () => {
   service.https = { address: 'https://home.example.org:8443', expires: 4_000_000_000, failures: [] }
-  service.settings = { http_port: 8080, secure: filledIn }
+  service.settings = { http_port: 8080, has_password: false, secure: filledIn }
   await open('/parametres')
   expect(secure().text()).not.toContain('L’adresse va changer')
   await field('Port de l’accès sécurisé').setValue('9443')
   expect(secure().text()).toContain('les applications installées')
   expect(secure().text()).not.toContain('cinq par semaine')
-  service.answer = () => [200, { http_port: 8080, secure: { ...filledIn, port: 9443 } }]
+  service.answer = () => [200, { http_port: 8080, has_password: false, secure: { ...filledIn, port: 9443 } }]
   const enregistrer = secure().findAll('button').find((button) => button.text() === 'Enregistrer')!
   await enregistrer.trigger('submit')
   await flushPromises()
@@ -368,7 +380,7 @@ test('another port for the secure access warns, then gives the address to open',
 })
 
 test('test certificates warn that they replace the one in use', async () => {
-  service.settings = { http_port: 8080, secure: filledIn }
+  service.settings = { http_port: 8080, has_password: false, secure: filledIn }
   await open('/parametres')
   await secure().get('input[type=checkbox]').setValue(true)
   expect(secure().text()).toContain('ne s’ouvriront plus avec un certificat de test')
@@ -379,10 +391,10 @@ test('test certificates warn that they replace the one in use', async () => {
 
 test('another name gives the simple address until its certificate is there', async () => {
   service.https = { address: 'https://home.example.org:8443', expires: 4_000_000_000, failures: [] }
-  service.settings = { http_port: 8080, secure: filledIn }
+  service.settings = { http_port: 8080, has_password: false, secure: filledIn }
   await open('/parametres')
   const name = 'other.example.org'
-  service.answer = () => [200, { http_port: 8080, secure: { ...filledIn, name } }]
+  service.answer = () => [200, { http_port: 8080, has_password: false, secure: { ...filledIn, name } }]
   await field('Nom de homebeat').setValue(name)
   await secure().get('form').trigger('submit')
   await flushPromises()
@@ -392,13 +404,13 @@ test('another name gives the simple address until its certificate is there', asy
 })
 
 test('the secure access is turned off, then its token forgotten', async () => {
-  service.settings = { http_port: 8080, secure: filledIn }
+  service.settings = { http_port: 8080, has_password: false, secure: filledIn }
   await open('/parametres')
-  service.answer = () => [200, { http_port: 8080, secure: { ...filledIn, on: false } }]
+  service.answer = () => [200, { http_port: 8080, has_password: false, secure: { ...filledIn, on: false } }]
   await click('Désactiver')
   service.answer = () => [
     200,
-    { http_port: 8080, secure: { ...filledIn, on: false, has_token: false } },
+    { http_port: 8080, has_password: false, secure: { ...filledIn, on: false, has_token: false } },
   ]
   await click('Oublier le jeton')
   expect(service.asked.map(([asked]) => asked)).toEqual([
@@ -411,7 +423,7 @@ test('the secure access is turned off, then its token forgotten', async () => {
 
 test('the token is changed from the secure address once it works', async () => {
   const token_address = 'https://home.example.org:8443'
-  service.settings = { http_port: 8080, secure: filledIn, token_address }
+  service.settings = { http_port: 8080, has_password: false, secure: filledIn, token_address }
   await open('/parametres')
   expect(app.findAll('label').map((label) => label.text())).not.toContain('Jeton')
   expect(secure().get('form a').attributes('href')).toBe(`${token_address}/parametres`)
@@ -423,7 +435,7 @@ test('the token is changed from the secure address once it works', async () => {
 })
 
 test('a token typed before its field went away is not sent', async () => {
-  service.settings = { http_port: 8080, secure: filledIn }
+  service.settings = { http_port: 8080, has_password: false, secure: filledIn }
   await open('/parametres')
   await field('Jeton').setValue('s3cret')
   service.settings = { ...service.settings, token_address: 'https://home.example.org:8443' }
@@ -457,7 +469,7 @@ test('a port that is none is not sent as another', async () => {
 })
 
 test('the port of the command is told, and the page does not move', async () => {
-  service.settings = { http_port: 8080, forced_port: 8081 }
+  service.settings = { http_port: 8080, has_password: false, forced_port: 8081 }
   await open('/parametres')
   expect(card('Accès simple').text()).toContain('lancé sur le port 8081')
   service.answer = () => [200, { http_port: 8090, forced_port: 8081 }]
@@ -468,10 +480,10 @@ test('the port of the command is told, and the page does not move', async () => 
 })
 
 test('what is being typed survives a change told by the service', async () => {
-  service.settings = { http_port: 8080, secure: filledIn }
+  service.settings = { http_port: 8080, has_password: false, secure: filledIn }
   await open('/parametres')
   await field('Nom de homebeat').setValue('typing.example.org')
-  service.settings = { http_port: 8082, secure: { ...filledIn, port: 9443 } }
+  service.settings = { http_port: 8082, has_password: false, secure: { ...filledIn, port: 9443 } }
   tellChange()
   await flushPromises()
   expect(field('Nom de homebeat').element.value).toBe('typing.example.org')
@@ -481,10 +493,10 @@ test('what is being typed survives a change told by the service', async () => {
 test('a form follows what is saved again after its own save, as the service tidied it', async () => {
   await open('/parametres')
   await field('Nom de homebeat').setValue('Home.Example.org')
-  service.settings = { http_port: 8080, secure: filledIn }
+  service.settings = { http_port: 8080, has_password: false, secure: filledIn }
   await click('Activer')
   expect(field('Nom de homebeat').element.value).toBe('home.example.org')
-  service.settings = { http_port: 8080, secure: { ...filledIn, port: 9443 } }
+  service.settings = { http_port: 8080, has_password: false, secure: { ...filledIn, port: 9443 } }
   tellChange()
   await flushPromises()
   expect(field('Port de l’accès sécurisé').element.value).toBe('9443')
@@ -634,4 +646,103 @@ test.each([
   await open('/parametres')
   expect(app.text()).toContain('Accès sécurisé')
   expect(shownCode().exists()).toBe(false)
+})
+
+test('the password is asked before anything else, then the page asked for opens', async () => {
+  service.password = 'correct horse battery'
+  service.added = [plug]
+  await open('/parametres')
+  expect(app.find('nav').exists()).toBe(false)
+  expect(app.text()).not.toContain('Thème')
+  expect(app.text()).not.toContain('ne répond pas')
+
+  await field('Mot de passe de la maison').setValue('wrong')
+  await app.get('form').trigger('submit')
+  await flushPromises()
+  expect(app.text()).toContain('Ce n’est pas le bon mot de passe.')
+
+  await field('Mot de passe de la maison').setValue(service.password)
+  await app.get('form').trigger('submit')
+  await flushPromises()
+  expect(app.get('h1').text()).toBe('Paramètres')
+  await click('Se déconnecter')
+  expect(app.get('h1').text()).toBe('Se connecter')
+})
+
+test('a device signed out elsewhere is asked the password', async () => {
+  service.password = 'correct horse battery'
+  service.signedIn = true
+  service.added = [plug]
+  await open('/')
+  expect(app.text()).toContain('Prise 1')
+  service.signedIn = false
+  tellChange()
+  await flushPromises()
+  expect(app.text()).toContain('Se connecter')
+  expect(app.text()).not.toContain('Prise 1')
+})
+
+test('a password refused for a while, or not looked at, says why', async () => {
+  service.password = 'correct horse battery'
+  await open('/')
+  const answering = fetch
+  const answers = [
+    () => Response.json({ retry: 4_000_000_000 }, { status: 429 }),
+    () => Promise.reject(new TypeError('network')),
+  ]
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) =>
+    url === '/api/session' ? answers.shift()!() : answering(url, init),
+  )
+  for (const said of ['Trop d’essais. Un autre sera possible le 2 oct. 2096', 'ne répond pas']) {
+    await app.get('form').trigger('submit')
+    await flushPromises()
+    expect(app.text()).toContain(said)
+  }
+})
+
+test('the internet asks for a password, and gives the rule to set on the box', async () => {
+  service.settings = { http_port: 8080, has_password: false, secure: filledIn }
+  await open('/parametres')
+  expect(secure().text()).not.toContain('Port ouvert sur la box')
+  await pick('D’internet aussi, avec un mot de passe')
+  expect(secure().text()).toContain('une heure à suivre')
+  service.answer = () => [422, [{ field: 'password', reason: 'missing' }]]
+  await secure().get('form').trigger('submit')
+  await flushPromises()
+  expect(secure().text()).toContain('sans lui, homebeat ne s’ouvre pas à internet')
+
+  await field('Mot de passe de la maison').setValue('correct horse battery')
+  await field('Port ouvert sur la box').setValue('443')
+  const internet = { ...filledIn, reach: 'internet', public_port: 443 } as const
+  service.settings = { http_port: 8080, has_password: true, secure: internet }
+  service.answer = () => [200, service.settings]
+  await secure().get('form').trigger('submit')
+  await flushPromises()
+  expect(service.asked.at(-1)![1]).toMatchObject({
+    reach: 'internet',
+    public_port: 443,
+    password: 'correct horse battery',
+  })
+  expect(field('Mot de passe de la maison').element.value).toBe('')
+  expect(secure().text()).toContain('Un autre déconnecte tous les appareils')
+  expect(app.text()).toContain('https://home.example.org une fois son certificat obtenu')
+
+  service.https = {
+    address: 'https://home.example.org',
+    expires: 4_000_000_000,
+    failures: [],
+    internet: { public_address: null, public_port: 443, local_address: '192.0.2.7', local_port: 8443 },
+  }
+  tellChange()
+  await flushPromises()
+  expect(secure().text()).toContain('Recherche de l’adresse publique')
+  service.https.internet!.public_address = '203.0.113.1'
+  tellChange()
+  await flushPromises()
+  const said = secure().text().replace(/\s+/g, ' ')
+  expect(said).toContain('à l’adresse publique 203.0.113.1')
+  expect(said).toContain('menez le port 443 (TCP) au port 8443 de 192.0.2.7')
+
+  await pick('De la maison seulement')
+  expect(secure().text()).toContain('Retirez aussi de la box la règle')
 })

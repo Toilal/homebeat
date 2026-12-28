@@ -20,6 +20,11 @@ const TEXTS: Record<Field, Partial<Record<Reason, string>>> = {
     not_allowed: 'Le système garde ce port pour son administrateur.',
     same_port: 'L’autre adresse de homebeat a déjà ce port.',
   },
+  public_port: { invalid: 'Un port va de 1 à 65535.' },
+  password: {
+    missing: 'Donnez un mot de passe : sans lui, homebeat ne s’ouvre pas à internet.',
+    invalid: 'Un mot de passe a de 12 à 200 caractères.',
+  },
 }
 
 /** What to say under a field. */

@@ -1,8 +1,9 @@
 # homebeat
 
 A tiny home automation service, written for one home and light enough for a Raspberry
-Pi 2. Everything stays on the local network: no cloud, no account. Only the optional
-[`https` address](#open-it-over-https) talks to the internet, to keep its certificate.
+Pi 2. Devices are reached over the local network: no cloud, no account. Only the optional
+[`https` address](#open-it-over-https) talks to the internet, to keep its certificate, and
+[from anywhere](#open-it-from-the-internet) if you choose so.
 
 It finds the devices that announce themselves on the network (mDNS), and keeps those you
 add to your home: plugs, lights and others. It does not control them yet. What it is meant
@@ -27,7 +28,8 @@ read, in the current folder or the one given: `homebeat /var/lib/homebeat`.
 When another program has the port of the page, `homebeat --port 8081` uses another one for this
 run, whatever the settings say.
 
-The page has no password: anyone on the local network can change the settings. Keep it there.
+The `http` page has no password: anyone on the local network can change the settings. Never open
+its port on the box; homebeat refuses there those who come from a public address.
 
 ## Open it over HTTPS
 
@@ -54,14 +56,38 @@ To know:
 
 - Let's Encrypt gives 5 certificates a week for a name: try the settings with the test
   certificates first. Using it accepts [its terms](https://letsencrypt.org/repository/).
-- Certificates are listed publicly: choose a name that says nothing of the home. It leads to a
-  local address, of no use from outside.
+- Certificates are listed publicly: choose a name that says nothing of the home. At home only, it
+  leads to a local address, of no use from outside.
 - Some boxes refuse names that lead to a local address (DNS rebinding protection): allow the
   name there if it does not open.
 - The Pi needs the `ca-certificates` package, which Raspberry Pi OS has.
 - The certificate and its key are in `homebeat.db-https`, beside the database.
 - The first token crosses the local network in clear, as there is no `https` address yet. Once it
   works, a token is only taken there.
+
+## Open it from the internet
+
+By default the `https` address works at home only. The settings page can open it to the internet:
+
+1. Choose a password for the home, of 12 characters at least. It is then asked on the `https`
+   address, at home too. A device stays signed in for 90 days after its last use.
+2. On the box, reserve the local address of the machine, then add a rule that leads a public port
+   to homebeat, over TCP: the settings page gives the ports and the address. Some providers share
+   one address between homes, and open certain ports only: the public port can be another one.
+
+The name then leads to the public address of the box, which homebeat follows when it changes.
+deSEC, or DuckDNS, tells it that address.
+
+To know:
+
+- A password forgotten is replaced from the `http` address, at home. A new one signs every device
+  out.
+- After 5 wrong passwords in a row, the next ones wait, up to an hour. Devices signed in go on.
+- A device that knows the name can take an hour to follow a change of address.
+- Some boxes do not let their own network come back through their public address: at home, use the
+  `http` address then.
+- Going back to home only, remove the rule from the box too. Until then, homebeat refuses those who
+  come from a public address.
 
 ## Install it on a phone
 
@@ -72,7 +98,8 @@ of its own:
 - **Android**, in Chrome: the menu, then « Installer l'application ».
 - **iPhone**, in Safari: the share button, then « Sur l'écran d'accueil ».
 
-Away from home, it opens and says that the service does not answer.
+Away from home, it opens and says that the service does not answer, unless the address is open to
+the internet.
 
 ## Develop
 
