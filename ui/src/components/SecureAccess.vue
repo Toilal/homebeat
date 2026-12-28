@@ -55,7 +55,11 @@ const FAILURES: Record<Step, string> = {
             Ouverte à internet, à l’adresse publique
             {{ https.internet.public_address }}.
           </p>
-          <p v-else>Recherche de l’adresse publique de la box…</p>
+          <p
+            v-else-if="!https.failures.some(({ step }) => step === 'address')"
+          >
+            Recherche de l’adresse publique de la box…
+          </p>
           <p class="mt-2">
             Sur la box, menez le port {{ https.internet.public_port }} (TCP) au
             port {{ https.internet.local_port }} de

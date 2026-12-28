@@ -443,6 +443,7 @@ async fn follow_address(
                 Err(error) => {
                     // The service may have taken it, and not have been able to say so.
                     published = None;
+                    status.internet(|internet| internet.public_address = None);
                     failures += 1;
                     let wait = services.retry(failures, &error);
                     status.failed(Step::Address, &error, wait);

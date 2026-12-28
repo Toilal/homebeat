@@ -911,6 +911,15 @@ async fn from_the_internet_the_name_leads_to_the_box_and_follows_it() {
             running.until("back", at("203.0.113.2")).await;
         }
 
+        if table == DESEC {
+            fake.dns_refuses.store(true, Ordering::SeqCst);
+            *fake.seen.lock().unwrap() = "203.0.113.3";
+            let https = running.until("not published", failed).await;
+            assert_eq!(https.internet.unwrap().public_address, None);
+            fake.dns_refuses.store(false, Ordering::SeqCst);
+            running.until("published", at("203.0.113.3")).await;
+        }
+
         let https = running
             .until("ready", |https| https.address.is_some())
             .await;
