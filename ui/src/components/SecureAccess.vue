@@ -89,6 +89,16 @@ const FAILURES: Record<Step, string> = {
           </p>
         </v-alert>
       </template>
+      <v-alert
+        v-if="rule?.state === 'not_removed'"
+        type="warning"
+        variant="tonal"
+        class="mt-4"
+      >
+        homebeat n’a pas pu refermer le port {{ rule.public_port }} de la box. Il
+        réessaie toutes les 5 minutes ; vous pouvez aussi retirer la règle vous-même
+        sur la box.
+      </v-alert>
       <SecureForm v-if="settings" :settings class="mt-6" />
     </v-card-text>
   </v-card>

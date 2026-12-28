@@ -11,7 +11,7 @@ use utoipa::ToSchema;
 use crate::{
     access::{Key, Password},
     device::{Device, Found},
-    gateway::{Held, Rule},
+    gateway::{Door, Held, Rule},
     https::Https,
     settings::Settings,
     store::Store,
@@ -42,6 +42,7 @@ pub struct Home {
     inner: Mutex<Inner>,
     /// Counts the changes; none once homebeat stops.
     changes: watch::Sender<Option<u64>>,
+    door: watch::Sender<Door>,
 }
 
 struct Inner {
@@ -73,6 +74,7 @@ impl Home {
                 rule: None,
             }),
             changes: watch::Sender::new(Some(0)),
+            door: watch::Sender::default(),
         })
     }
 
@@ -275,6 +277,19 @@ impl Home {
             inner.rule = rule;
             self.changed();
         }
+    }
+
+    /// What the box is to lead to
+    pub fn door(&self) -> watch::Receiver<Door> {
+        self.door.subscribe()
+    }
+
+    pub fn set_door(&self, door: Door) {
+        self.door.send_if_modified(|now| {
+            let is_new = *now != door;
+            *now = door;
+            is_new
+        });
     }
 
     /// Those homebeat set on the box, even before it last started

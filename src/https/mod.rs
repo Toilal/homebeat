@@ -46,6 +46,7 @@ use self::{
 };
 use crate::{
     control::CLOSING,
+    gateway::{Door, Wanted},
     home::{Home, now},
     settings::{self, Reach},
     web,
@@ -213,6 +214,8 @@ async fn follow_with(
             if running.await {
                 continue;
             }
+        } else {
+            home.set_door(Door::Off);
         }
         stop.await;
     }
@@ -239,7 +242,11 @@ async fn run_with(
     let status = Status {
         home: home.clone(),
         address: address_of(&config),
+        behind_the_box: Wanted::by(&config),
     };
+    if status.behind_the_box.is_none() {
+        home.set_door(Door::Off);
+    }
     status.update(|https| {
         https.internet = (config.reach == Reach::Internet).then(|| Internet {
             public_address: None,
@@ -367,6 +374,8 @@ pub fn is_public(address: Ipv4Addr) -> bool {
 struct Status {
     home: Arc<Home>,
     address: String,
+    /// None when the internet is not chosen
+    behind_the_box: Option<Wanted>,
 }
 
 impl Status {
@@ -405,6 +414,17 @@ impl Status {
                 change(internet);
             }
         });
+    }
+
+    /// Tells whether homebeat has its port: it could be the one of another program.
+    fn listens(&self, listens: bool) {
+        if let Some(wanted) = &self.behind_the_box {
+            self.home.set_door(if listens {
+                Door::Open(wanted.clone())
+            } else {
+                Door::Waiting
+            });
+        }
     }
 
     fn succeeded(&self, step: Step) {
@@ -607,6 +627,9 @@ async fn serve(
     tokio::pin!(stopped);
 
     let ready = async {
+        if certificates.borrow().is_none() {
+            status.listens(false);
+        }
         let tls = loop {
             let received = certificates.wait_for(Option::is_some).await;
             let certificate = received.ok()?.clone()?;
@@ -614,6 +637,7 @@ async fn serve(
                 Ok(tls) => break tls,
                 Err(error) => {
                     eprintln!("https: the certificate cannot be used: {error}");
+                    status.listens(false);
                     certificates.changed().await.ok()?;
                 }
             }
@@ -626,6 +650,7 @@ async fn serve(
                 Ok(listener) => return Some((tls, listener)),
                 Err(error) => {
                     let error = Error::new(format!("cannot listen on {listen}: {error}"));
+                    status.listens(false);
                     status.failed(Step::Listen, &error, services.retries[0]);
                     sleep(services.retries[0]).await;
                 }
@@ -640,6 +665,7 @@ async fn serve(
         () = &mut stopped => return,
     };
     status.succeeded(Step::Listen);
+    status.listens(true);
 
     let handle = Handle::new();
     let server = async {
@@ -678,6 +704,7 @@ async fn serve(
         ended = server => {
             if let Err(error) = ended {
                 eprintln!("https: the server stopped: {error}");
+                status.listens(false);
             }
         }
         () = reload => {}

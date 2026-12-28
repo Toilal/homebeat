@@ -1009,6 +1009,7 @@ test('what the box answers is told, with the rule to set when it has to be', asy
   service.settings = { http_port: 8080, has_password: true, secure: secureNow }
   await open('/parametres')
   for (const [state, said, isByHand] of [
+    ['waiting', 'une fois l’accès sécurisé prêt', false],
     ['asking', 'demande à la box d’ouvrir le port 443', false],
     ['set', 'homebeat a ouvert le port 443 sur la box', false],
     ['already_there', 'mène déjà le port 443 à homebeat', false],
@@ -1033,4 +1034,10 @@ test('what the box answers is told, with the rule to set when it has to be', asy
   await pick('De la maison seulement')
   expect(secure().text()).toContain('une heure à suivre')
   expect(secure().text()).not.toContain('Retirez aussi de la box')
+
+  service.rule = { state: 'not_removed', public_port: 443 }
+  service.https = undefined
+  tellChange()
+  await flushPromises()
+  expect(secure().text()).toContain('n’a pas pu refermer le port 443 de la box')
 })

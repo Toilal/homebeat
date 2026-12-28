@@ -14,10 +14,7 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
-use tokio::{
-    sync::watch,
-    time::{Instant, sleep},
-};
+use tokio::time::{Instant, sleep};
 use utoipa::ToSchema;
 
 use crate::{
@@ -34,11 +31,15 @@ pub struct Rule {
     pub state: RuleState,
     /// What the box says when it refuses
     pub detail: Option<String>,
+    /// The one the box still leads, when homebeat could not remove its rule
+    pub public_port: Option<u16>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum RuleState {
+    /// homebeat does not listen yet: the port could be the one of another program
+    Waiting,
     /// The box is being asked
     Asking,
     /// homebeat set it, and keeps it
@@ -52,6 +53,8 @@ pub enum RuleState {
     NoAnswer,
     /// The box shares the one of its provider: no port of it can be opened
     NoPublicAddress,
+    /// No longer wanted, but still there or not known to be gone
+    NotRemoved,
 }
 
 impl RuleState {
@@ -59,6 +62,7 @@ impl RuleState {
         Rule {
             state: self,
             detail: None,
+            public_port: None,
         }
     }
 }
@@ -67,19 +71,20 @@ fn refused(detail: String) -> Rule {
     Rule {
         state: RuleState::Refused,
         detail: Some(detail),
+        public_port: None,
     }
 }
 
 /// What the box is asked for.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-struct Wanted {
+pub struct Wanted {
     public_port: u16,
     port: u16,
     name: String,
 }
 
 impl Wanted {
-    fn by(https: &Https) -> Option<Self> {
+    pub fn by(https: &Https) -> Option<Self> {
         (https.reach == Reach::Internet).then(|| Self {
             public_port: https.public_port,
             port: https.listen.port(),
@@ -91,6 +96,19 @@ impl Wanted {
     fn description(&self) -> String {
         format!("homebeat ({})", self.name)
     }
+}
+
+/// What the box is to lead to.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Door {
+    /// homebeat just started: the rule of before stays
+    #[default]
+    Unknown,
+    /// The internet is not chosen
+    Off,
+    /// homebeat does not listen yet
+    Waiting,
+    Open(Wanted),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -195,34 +213,44 @@ impl Network {
     }
 }
 
-/// Keeps the rule the settings ask for, until the home closes: it then ends by itself, unless
+/// Keeps the rule that leads to homebeat, until the home closes: it then ends by itself, unless
 /// homebeat is back before.
-pub async fn follow(wanted: watch::Receiver<Option<Https>>, home: Arc<Home>) {
-    follow_on(Network::new(), wanted, home).await;
+pub async fn follow(home: Arc<Home>) {
+    follow_on(Network::new(), home).await;
 }
 
-async fn follow_on(
-    network: Network,
-    mut settings: watch::Receiver<Option<Https>>,
-    home: Arc<Home>,
-) {
+async fn follow_on(network: Network, home: Arc<Home>) {
     let mut changes = home.subscribe();
-    let mut asked = None;
-    // Each with when it was last known to be there.
+    let mut doors = home.door();
+    let mut shown = Door::Unknown;
     let mut saved = home.box_rules().unwrap_or_else(|error| {
         eprintln!("box: the rules homebeat set are not known: {error}");
         Vec::new()
     });
+    // Each with when it was last known to be there.
     let mut held: Vec<_> = saved
         .iter()
         .map(|rule| (rule.clone(), Instant::now()))
         .collect();
+    let mut left = 0;
+    tokio::select! {
+        _ = doors.wait_for(|door| *door != Door::Unknown) => {}
+        _ = changes.wait_for(Option::is_none) => {}
+    }
     while changes.borrow().is_some() {
-        let wanted = settings.borrow_and_update().as_ref().and_then(Wanted::by);
-        if wanted != asked {
-            home.set_rule(wanted.as_ref().map(|_| RuleState::Asking.rule()));
-            asked.clone_from(&wanted);
+        let door = doors.borrow_and_update().clone();
+        if door != shown {
+            home.set_rule(match door {
+                Door::Unknown | Door::Off => None,
+                Door::Waiting => Some(RuleState::Waiting.rule()),
+                Door::Open(_) => Some(RuleState::Asking.rule()),
+            });
+            shown.clone_from(&door);
         }
+        let wanted = match door {
+            Door::Open(wanted) => Some(wanted),
+            _ => None,
+        };
         held.retain(|(rule, seen)| !rule.ends || seen.elapsed() < network.lease);
         let mut kept = Vec::new();
         for (rule, seen) in held {
@@ -232,6 +260,12 @@ async fn follow_on(
             }
         }
         held = kept;
+        let is_left =
+            |(rule, _): &&(Held, _)| !wanted.as_ref().is_some_and(|new| rule.gives_way_to(new));
+        let before = std::mem::replace(&mut left, held.iter().filter(is_left).count());
+        if left > before {
+            eprintln!("box: a rule homebeat set could not be removed, trying again");
+        }
         if let Some(wanted) = wanted {
             let before: Vec<_> = held.iter().map(|(rule, _)| rule.clone()).collect();
             let (rule, set) = network.open(&wanted, &before).await;
@@ -242,6 +276,14 @@ async fn follow_on(
                 held.retain(|(rule, _)| rule.wanted.public_port != wanted.public_port);
             }
             home.set_rule(Some(rule));
+        } else if let Some((rule, _)) = held.first() {
+            home.set_rule(Some(Rule {
+                public_port: Some(rule.wanted.public_port),
+                ..RuleState::NotRemoved.rule()
+            }));
+        } else {
+            let is_waiting = shown == Door::Waiting;
+            home.set_rule(is_waiting.then(|| RuleState::Waiting.rule()));
         }
         if !held.iter().map(|(rule, _)| rule).eq(&saved) {
             let now: Vec<_> = held.iter().map(|(rule, _)| rule.clone()).collect();
@@ -250,9 +292,9 @@ async fn follow_on(
                 Err(error) => eprintln!("box: cannot save the rules homebeat set: {error}"),
             }
         }
-        let has_to_look = asked.is_some() || !held.is_empty();
+        let has_to_look = matches!(shown, Door::Open(_)) || !held.is_empty();
         tokio::select! {
-            changed = settings.changed() => if changed.is_err() { return },
+            _ = doors.changed() => {}
             () = sleep(network.look), if has_to_look => {}
             _ = changes.wait_for(Option::is_none) => {}
         }
