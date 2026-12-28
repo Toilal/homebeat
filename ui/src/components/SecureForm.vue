@@ -67,23 +67,39 @@ const zoneHint = computed(() => {
   if (state.value === 'found' && found.value.length > 1 && !draft.value.zone) return 'several'
   return state.value === 'idle' || state.value === 'found' ? 'typed' : state.value
 })
-/** The name given with a domain, as long as no other is typed. */
-let proposed = ''
+/** What homebeat filled in by itself, as long as nothing else is typed. */
+let given = { zone: '', name: '' }
 let lookedUp = ''
 let isPasted = false
 
+function forgetTokenProblems() {
+  problems.value = problems.value.filter(({ field }) => field !== 'token')
+}
+
 function pickZone(zone: string) {
   draft.value.zone = zone
-  if (found.value.includes(zone) && (!draft.value.name || draft.value.name === proposed))
-    draft.value.name = proposed = `homebeat.${zone}`
+  if (found.value.includes(zone) && (!draft.value.name || draft.value.name === given.name))
+    draft.value.name = given.name = `homebeat.${zone}`
+}
+
+function takeBackGiven() {
+  if (draft.value.zone === given.zone) draft.value.zone = ''
+  if (draft.value.name === given.name) draft.value.name = ''
+  given = { zone: '', name: '' }
 }
 
 async function lookUpWith(typed: string | null) {
   lookedUp = typed ?? ''
-  problems.value = problems.value.filter(({ field }) => field !== 'token')
+  forgetTokenProblems()
   problems.value.push(...(await lookUp(typed)))
+  if (state.value === 'unavailable') lookedUp = ''
+  if (state.value !== 'found') return
+  if (draft.value.zone && draft.value.zone !== given.zone) return
+  takeBackGiven()
   const zone = domainFor(draft.value.name, found.value)
-  if (zone && !draft.value.zone) pickZone(zone)
+  if (!zone) return
+  pickZone(zone)
+  given.zone = zone
 }
 
 function lookUpTyped() {
@@ -91,14 +107,26 @@ function lookUpTyped() {
   if (draft.value.dns === 'desec' && typed && typed !== lookedUp) return lookUpWith(typed)
 }
 
+watch(
+  () => draft.value.dns,
+  () => {
+    cancel()
+    lookedUp = ''
+    forgetTokenProblems()
+    takeBackGiven()
+    return lookUpTyped()
+  },
+)
+
 function typeToken() {
   if (isPasted) lookUpTyped()
   isPasted = false
 }
 
-function lookUpWithKept() {
+function lookUpOnFocus() {
+  if (token.value) return lookUpTyped()
   const isDone = state.value === 'looking' || state.value === 'found'
-  if (keepsToken.value && !token.value && !isDone) return lookUpWith(null)
+  if (keepsToken.value && !isDone) return lookUpWith(null)
 }
 
 const { check, checking } = portCheckOf(() => {
@@ -122,6 +150,7 @@ const overHttp = location.protocol === 'http:'
 
 async function save() {
   cancel()
+  given = { zone: '', name: '' }
   const { dns, name, zone, port, staging, reach, publicPort } = draft.value
   const wrong = await store.saveSecure({
     dns,
@@ -205,7 +234,7 @@ async function act(action: () => Promise<unknown>) {
       spellcheck="false"
       :error-messages="textsOf(problems, 'zone')"
       @update:model-value="(zone) => pickZone(zone ?? '')"
-      @update:focused="(focused) => focused && lookUpWithKept()"
+      @update:focused="(focused) => focused && lookUpOnFocus()"
     />
     <v-text-field
       v-model="draft.name"
