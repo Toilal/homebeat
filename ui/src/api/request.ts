@@ -14,7 +14,7 @@ const PATIENCE = 5000
 export async function request<T>(url: string, init?: RequestInit): Promise<T> {
   // homebeat finishes a change it was asked, even when nobody waits for its answer.
   const reads = (init?.method ?? 'GET') === 'GET'
-  const signal = reads ? AbortSignal.timeout(PATIENCE) : undefined
+  const signal = reads ? AbortSignal.timeout(PATIENCE) : init?.signal
   const response = await fetch(url, { ...init, signal })
   const body = await response.text()
   if (!response.ok) throw new ApiError(response.status, body)

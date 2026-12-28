@@ -26,6 +26,7 @@ use crate::{
     access::Access,
     control::Control,
     device::Device,
+    gateway::Rule,
     home::{AddError, Discovery, Home},
     https::Https,
 };
@@ -56,6 +57,8 @@ struct Status {
     discovery: Discovery,
     /// None when it is turned off
     https: Option<Https>,
+    /// None when it works at home only
+    rule: Option<Rule>,
     /// Whether this device is signed in, and can sign out
     signed_in: bool,
 }
@@ -87,6 +90,7 @@ async fn status(visitor: Visitor, State(state): State<AppState>) -> Json<Status>
         uptime_seconds: state.started.elapsed().as_secs(),
         discovery: state.home.discovery(),
         https: state.home.https(),
+        rule: state.home.rule(),
         signed_in: visitor.is_signed_in(&state),
     })
 }

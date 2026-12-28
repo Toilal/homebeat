@@ -4,7 +4,7 @@ import { encode } from 'uqr'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
 import { useDevicesStore } from './stores/devices'
-import type { Device, Discovery, Https, Settings } from './api/generated'
+import type { Device, Discovery, Https, PortCheck, Rule, Settings } from './api/generated'
 import App from './App.vue'
 import { router } from './router'
 import { newVuetify } from './vuetify'
@@ -41,6 +41,11 @@ let service: {
   /** The status and the body of the answers to the changes of the settings, or the new ones. */
   answer: (asked: string, body: unknown) => [number, unknown]
   asked: [string, unknown][]
+  /** The status and the body of the answers of deSEC, through homebeat, to each token. */
+  domains: (token: string | null) => [number, unknown] | Promise<[number, unknown]>
+  tokens: (string | null)[]
+  port: (port: number) => PortCheck
+  rule?: Rule
   broken: boolean
   /** The password asked, and whether this device gave it. */
   password?: string
@@ -58,6 +63,9 @@ beforeEach(() => {
     settings: { http_port: 8080, has_password: false },
     answer: () => [200, service.settings],
     asked: [],
+    domains: () => [200, []],
+    tokens: [],
+    port: () => ({}),
     broken: false,
     signedIn: false,
   }
@@ -98,9 +106,17 @@ beforeEach(() => {
     }
     if (service.password && !service.signedIn) return new Response('', { status: 401 })
     if (url === '/api/status') {
-      const { discovery, https = null, signedIn: signed_in } = service
-      return Response.json({ version: '1', uptime_seconds: 1, discovery, https, signed_in })
+      const { discovery, https = null, rule = null, signedIn: signed_in } = service
+      return Response.json({ version: '1', uptime_seconds: 1, discovery, https, rule, signed_in })
     }
+    if (url === '/api/settings/secure/domains') {
+      const { token } = JSON.parse(String(init.body))
+      service.tokens.push(token)
+      const [status, answer] = await service.domains(token)
+      return Response.json(answer, { status })
+    }
+    if (url.startsWith('/api/settings/secure/ports/'))
+      return Response.json(service.port(Number(url.split('/').at(-1))))
     if (url.startsWith('/api/settings')) {
       if (init.method === 'GET') return Response.json(service.settings)
       const asked = `${init.method} ${url}`
@@ -841,4 +857,180 @@ test('the internet asks for a password, and gives the rule to set on the box', a
 
   await pick('De la maison seulement')
   expect(secure().text()).toContain('Retirez aussi de la box la règle')
+})
+
+const typeToken = async (typed: string) => {
+  await field('Jeton').setValue(typed)
+  await flushPromises()
+}
+const [NAME, DOMAIN, TOKEN] = ['Nom de homebeat', 'Domaine créé chez deSEC', 'Jeton']
+const typedIn = () => [field(DOMAIN).element.value, field(NAME).element.value]
+
+test('the token comes first, and gives the domain and a name', async () => {
+  service.domains = () => [200, ['example.org']]
+  await open('/parametres')
+  const labels = secure().findAll('label').map((label) => label.text())
+  expect(labels.indexOf(TOKEN)).toBeLessThan(labels.indexOf(DOMAIN))
+  expect(labels.indexOf(DOMAIN)).toBeLessThan(labels.indexOf(NAME))
+  await typeToken(' s3cret ')
+  expect(service.tokens).toEqual(['s3cret'])
+  expect(typedIn()).toEqual(['example.org', 'homebeat.example.org'])
+  expect(service.asked).toEqual([])
+})
+
+test('a token is looked up once pasted, and not while it is typed', async () => {
+  await open('/parametres')
+  const input = field(TOKEN)
+  input.element.value = 's3c'
+  await input.trigger('input')
+  await flushPromises()
+  expect(service.tokens).toEqual([])
+  await input.trigger('paste')
+  input.element.value = 's3cret'
+  await input.trigger('input')
+  await flushPromises()
+  await input.trigger('change')
+  await flushPromises()
+  expect(service.tokens).toEqual(['s3cret'])
+  await pick('DuckDNS')
+  await typeToken('other')
+  expect(service.tokens).toEqual(['s3cret'])
+  expect(app.findAll('label').map((label) => label.text())).not.toContain(DOMAIN)
+})
+
+test('several domains are offered, and the one picked gives the name', async () => {
+  service.domains = () => [200, ['one.example', 'two.example']]
+  await open('/parametres')
+  await typeToken('s3cret')
+  expect(secure().text()).toContain('Choisissez l’un de vos domaines')
+  expect(typedIn()).toEqual(['', ''])
+  await field(DOMAIN).trigger('mousedown')
+  await field(DOMAIN).trigger('keydown', { key: 'ArrowDown' })
+  await flushPromises()
+  const offered = [...document.querySelectorAll<HTMLElement>('.v-overlay .v-list-item')]
+  expect(offered.map((item) => item.textContent)).toEqual(['one.example', 'two.example'])
+  offered[1]!.click()
+  await flushPromises()
+  expect(typedIn()).toEqual(['two.example', 'homebeat.two.example'])
+  await field(DOMAIN).setValue('one.example')
+  expect(typedIn()).toEqual(['one.example', 'homebeat.one.example'])
+})
+
+test('what is typed or saved is not replaced by what is looked up', async () => {
+  service.domains = () => [200, ['two.example', 'one.example']]
+  await open('/parametres')
+  await field(NAME).setValue('maison.one.example')
+  await typeToken('s3cret')
+  expect(typedIn()).toEqual(['one.example', 'maison.one.example'])
+  await field(DOMAIN).setValue('two.example')
+  await typeToken('another')
+  expect(typedIn()).toEqual(['two.example', 'maison.one.example'])
+  app.unmount()
+
+  service.domains = () => [200, ['other.example']]
+  service.settings = { http_port: 8080, has_password: false, secure: filledIn }
+  await open('/parametres')
+  await field(DOMAIN).trigger('focus')
+  await flushPromises()
+  expect(service.tokens).toEqual(['s3cret', 'another', null])
+  expect(typedIn()).toEqual(['example.org', 'home.example.org'])
+  await field(DOMAIN).trigger('blur')
+  await field(DOMAIN).trigger('focus')
+  await flushPromises()
+  expect(service.tokens.length).toBe(3)
+})
+
+test('a token without domains, refused, or deSEC out of reach is told', async () => {
+  await open('/parametres')
+  await typeToken('empty')
+  expect(secure().text()).toContain('Ce jeton ne donne aucun domaine')
+  service.domains = () => [422, [{ field: 'token', reason: 'unknown' }]]
+  await typeToken('wrong')
+  expect(secure().text()).toContain('deSEC ne connaît pas ce jeton')
+  service.domains = () => [502, null]
+  await typeToken('right')
+  expect(secure().text()).not.toContain('deSEC ne connaît pas ce jeton')
+  expect(secure().text()).toContain('deSEC ne répond pas')
+  await field(DOMAIN).setValue('example.org')
+  expect(typedIn()).toEqual(['example.org', ''])
+  expect(service.asked).toEqual([])
+})
+
+test('domains that come once the form is saved change nothing in it', async () => {
+  let answer = (_: [number, unknown]) => {}
+  service.domains = () => new Promise((resolve) => (answer = resolve))
+  await open('/parametres')
+  await typeToken('s3cret')
+  expect(secure().text()).toContain('Recherche de vos domaines')
+  const secureNow = { ...filledIn, zone: null }
+  service.answer = () => [200, { http_port: 8080, has_password: false, secure: secureNow }]
+  await click('Activer')
+  answer([200, ['example.org']])
+  await flushPromises()
+  expect(typedIn()).toEqual(['', 'home.example.org'])
+})
+
+test('a port the machine cannot give is told before saving, with a free one', async () => {
+  vi.useFakeTimers()
+  try {
+    const checked: number[] = []
+    service.port = (port) => {
+      checked.push(port)
+      return port === 9443 ? { problem: 'taken', free: 9444 } : {}
+    }
+    service.settings = { http_port: 8080, has_password: false, secure: filledIn }
+    await open('/parametres')
+    const type = async (port: string) => {
+      await field('Port de l’accès sécurisé').setValue(port)
+      await vi.advanceTimersByTimeAsync(500)
+    }
+    await type('944')
+    expect(secure().text()).toContain('Ce port est libre')
+    await type('9443')
+    expect(secure().text()).toContain('Ce port est déjà pris sur la machine.')
+    expect(field('Port de l’accès sécurisé').element.value).toBe('9443')
+    await click('Prendre le port 9444, qui est libre')
+    await vi.advanceTimersByTimeAsync(500)
+    expect(field('Port de l’accès sécurisé').element.value).toBe('9444')
+    expect(secure().text()).toContain('Ce port est libre')
+    expect(secure().text()).not.toContain('déjà pris')
+    await type('8443')
+    expect(checked).toEqual([944, 9443, 9444])
+    expect(secure().text()).not.toContain('Ce port est libre')
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+test('what the box answers is told, with the rule to set when it has to be', async () => {
+  const internet = { public_address: '203.0.113.1', public_port: 443, local_address: '192.0.2.7', local_port: 8443 }
+  service.https = { address: 'https://home.example.org', expires: 4_000_000_000, failures: [], internet }
+  const secureNow = { ...filledIn, reach: 'internet', public_port: 443 } as const
+  service.settings = { http_port: 8080, has_password: true, secure: secureNow }
+  await open('/parametres')
+  for (const [state, said, isByHand] of [
+    ['asking', 'demande à la box d’ouvrir le port 443', false],
+    ['set', 'homebeat a ouvert le port 443 sur la box', false],
+    ['already_there', 'mène déjà le port 443 à homebeat', false],
+    ['taken', 'le port 443 est déjà pris par une autre règle', false],
+    ['refused', 'La box refuse d’ouvrir le port 443', true],
+    ['no_answer', 'La box ne laisse pas homebeat ouvrir ses ports', true],
+    ['no_public_address', 'pas d’adresse publique à elle', true],
+  ] as const) {
+    service.rule = { state, detail: state === 'refused' ? 'UPnP: 606' : null }
+    tellChange()
+    await flushPromises()
+    expect(secure().text()).toContain(said)
+    expect(secure().text().includes('menez le port 443 (TCP) au port 8443')).toBe(isByHand)
+    expect(secure().text().includes('UPnP: 606')).toBe(state === 'refused')
+  }
+  await field('Port de l’accès sécurisé').setValue('9443')
+  expect(secure().text()).toContain('devra mener le port 443 au port 9443')
+  service.rule = { state: 'set' }
+  tellChange()
+  await flushPromises()
+  expect(secure().text()).not.toContain('devra mener')
+  await pick('De la maison seulement')
+  expect(secure().text()).toContain('une heure à suivre')
+  expect(secure().text()).not.toContain('Retirez aussi de la box')
 })

@@ -268,6 +268,83 @@
         }
       }
     },
+    "/api/settings/secure/domains": {
+      "post": {
+        "summary": "The domains of a deSEC account",
+        "operationId": "domains",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Account"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Their names; nothing is saved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The token is not taken",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "deSEC does not answer"
+          }
+        }
+      }
+    },
+    "/api/settings/secure/ports/{port}": {
+      "get": {
+        "summary": "Whether the secure access can have that port",
+        "operationId": "check_port",
+        "parameters": [
+          {
+            "name": "port",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Nothing is changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortCheck"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/settings/secure/token": {
       "delete": {
         "summary": "Forgets the token of the secure access",
@@ -310,6 +387,19 @@
   },
   "components": {
     "schemas": {
+      "Account": {
+        "type": "object",
+        "description": "Whose domains are looked up",
+        "properties": {
+          "token": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Of deSEC; without it, the one kept is used"
+          }
+        }
+      },
       "Category": {
         "type": "string",
         "description": "Where a device is shown.",
@@ -596,6 +686,32 @@
           }
         }
       },
+      "PortCheck": {
+        "type": "object",
+        "description": "Whether the secure access can have a port",
+        "properties": {
+          "free": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Another one it can have, when this one cannot be had",
+            "minimum": 0
+          },
+          "problem": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Reason",
+                "description": "None when it can"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
       "Problem": {
         "type": "object",
         "description": "Why a field is refused",
@@ -630,7 +746,39 @@
           "taken",
           "not_allowed",
           "same_port",
-          "over_https"
+          "over_https",
+          "unknown"
+        ]
+      },
+      "Rule": {
+        "type": "object",
+        "description": "The rule that leads the public port of the box to homebeat",
+        "required": [
+          "state"
+        ],
+        "properties": {
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What the box says when it refuses"
+          },
+          "state": {
+            "$ref": "#/components/schemas/RuleState"
+          }
+        }
+      },
+      "RuleState": {
+        "type": "string",
+        "enum": [
+          "asking",
+          "set",
+          "already_there",
+          "taken",
+          "refused",
+          "no_answer",
+          "no_public_address"
         ]
       },
       "SecureAccess": {
@@ -760,6 +908,17 @@
               {
                 "$ref": "#/components/schemas/Https",
                 "description": "None when it is turned off"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "rule": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Rule",
+                "description": "None when it works at home only"
               },
               {
                 "type": "null"

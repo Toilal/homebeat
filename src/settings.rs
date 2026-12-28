@@ -102,7 +102,7 @@ impl Token {
         &self.0
     }
 
-    fn is_valid(&self) -> bool {
+    pub fn is_valid(&self) -> bool {
         let in_token = |c: char| c.is_ascii_alphanumeric() || "-_.~".contains(c);
         !self.0.is_empty() && self.0.chars().all(in_token)
     }
@@ -149,6 +149,8 @@ pub enum Reason {
     SamePort,
     /// It is only taken over `https`, now that it works
     OverHttps,
+    /// The service does not know it
+    Unknown,
 }
 
 impl Field {

@@ -35,7 +35,8 @@ its port on the box; homebeat refuses there those who come from a public address
 
 Phones install a web application only from an `https` address. homebeat gets one on the local
 network, with a certificate from [Let's Encrypt](https://letsencrypt.org) that it renews by
-itself. The settings page asks for a name, held by one of two free services, and its token:
+itself. The settings page asks for a name, held by one of two free services, and its token. Given
+the token of deSEC, it finds the domain and proposes a name:
 
 - **[deSEC](https://desec.io)**, with a domain of your own. To leave the domain where it is,
   create only a subdomain at deSEC, such as `home.example.org`, and add two `NS` records for
@@ -71,9 +72,11 @@ By default the `https` address works at home only. The settings page can open it
 
 1. Choose a password for the home, of 12 characters at least. It is then asked on the `https`
    address, at home too. A device stays signed in for 90 days after its last use.
-2. On the box, reserve the local address of the machine, then add a rule that leads a public port
-   to homebeat, over TCP: the settings page gives the ports and the address. Some providers share
-   one address between homes, and open certain ports only: the public port can be another one.
+2. homebeat asks the box to lead a public port to it, by UPnP or NAT-PMP, and keeps that rule as
+   long as the internet is chosen. The settings page tells how it went. When the box does not let
+   it, reserve the local address of the machine there, then add the rule by hand, over TCP: the
+   page gives the ports and the address. Some providers share one address between homes, and open
+   certain ports only: the public port can be another one.
 
 The name then leads to the public address of the box, which homebeat follows when it changes.
 deSEC, or DuckDNS, tells it that address.
@@ -86,8 +89,9 @@ To know:
 - A device that knows the name can take an hour to follow a change of address.
 - Some boxes do not let their own network come back through their public address: at home, use the
   `http` address then.
-- Going back to home only, remove the rule from the box too. Until then, homebeat refuses those who
-  come from a public address.
+- homebeat changes no rule but its own, named after it and its address. It removes that one when
+  going back to home only; one set by hand is to remove by hand. Until then, homebeat refuses those
+  who come from a public address.
 
 ## Install it on a phone
 

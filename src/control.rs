@@ -17,7 +17,8 @@ use tokio::{
 use crate::{
     access::Password,
     home::Home,
-    settings::{Field, Https, Problem, Reach, Reason, Secure, Settings, everywhere},
+    https::{self, DESEC, NoDomains},
+    settings::{Dns, Field, Https, Problem, Reach, Reason, Secure, Settings, Token, everywhere},
     web,
 };
 
@@ -32,6 +33,8 @@ pub struct Control {
     changing: Mutex<()>,
     http: mpsc::UnboundedSender<TcpListener>,
     https: watch::Sender<Option<Https>>,
+    /// Where deSEC is
+    pub desec: String,
 }
 
 /// What follows the changes.
@@ -45,6 +48,8 @@ pub enum Refused {
     Problems(Vec<Problem>),
     /// The secure access has to be off first
     StillOn,
+    /// The DNS service does not answer as it should
+    Unavailable(String),
     Failed(String),
 }
 
@@ -58,6 +63,7 @@ impl Control {
             changing: Mutex::default(),
             http,
             https,
+            desec: DESEC.to_owned(),
         };
         let changes = Changes {
             http: http_changes,
@@ -103,14 +109,9 @@ impl Control {
         let _changing = self.changing.lock().await;
         let mut settings = self.home.settings();
         let mut secure = asked.tidy();
-        let too_late = secure.token.is_some() && !over_https && self.home.working_https().is_some();
+        let too_late = secure.token.is_some() && !self.takes_a_token(over_https);
         if secure.token.is_none() {
-            // The token of a service is not for another one to see.
-            let kept = settings
-                .secure
-                .as_ref()
-                .filter(|kept| kept.dns == secure.dns);
-            secure.token = kept.and_then(|kept| kept.token.clone());
+            secure.token = kept_token(&settings, secure.dns);
         }
         let checked = secure.check();
         let mut problems = checked.err().unwrap_or_default();
@@ -151,6 +152,50 @@ impl Control {
             self.https.send_modify(|_| {});
         }
         Ok(())
+    }
+
+    /// Those of the deSEC account the token is of, the one kept without another. Nothing is saved.
+    pub async fn domains(
+        &self,
+        typed: Option<Token>,
+        over_https: bool,
+    ) -> Result<Vec<String>, Refused> {
+        let refused = |reason| Refused::Problems(vec![Field::Token.is(reason)]);
+        if typed.is_some() && !self.takes_a_token(over_https) {
+            return Err(refused(Reason::OverHttps));
+        }
+        let token = typed.or_else(|| kept_token(&self.home.settings(), Dns::Desec));
+        let token = token.ok_or_else(|| refused(Reason::Missing))?;
+        if !token.is_valid() {
+            return Err(refused(Reason::Invalid));
+        }
+        let domains = https::domains(&self.desec, &token).await;
+        domains.map_err(|error| match error {
+            NoDomains::Unknown => refused(Reason::Unknown),
+            NoDomains::Unavailable(error) => Refused::Unavailable(error),
+        })
+    }
+
+    /// Why the secure access cannot have that port, and one it can have instead.
+    pub fn secure_port(&self, port: u16) -> Option<(Reason, Option<u16>)> {
+        if port == 0 {
+            return Some((Reason::Invalid, None));
+        }
+        let settings = self.home.settings();
+        let reason = self.can_secure(port, &settings).err()?;
+        let next = if port < 1024 {
+            8443
+        } else {
+            port.saturating_add(1)
+        };
+        let mut others = (next..=u16::MAX).take(100);
+        let free = others.find(|port| self.can_secure(*port, &settings).is_ok());
+        Some((reason, free))
+    }
+
+    /// Over `http`, only as long as there is nothing better.
+    fn takes_a_token(&self, over_https: bool) -> bool {
+        over_https || self.home.working_https().is_none()
     }
 
     pub async fn turn_secure_off(&self) -> Result<(), Refused> {
@@ -205,6 +250,12 @@ impl Control {
         });
         Ok(())
     }
+}
+
+/// The token of a service is not for another one to see.
+fn kept_token(settings: &Settings, dns: Dns) -> Option<Token> {
+    let kept = settings.secure.as_ref().filter(|kept| kept.dns == dns);
+    kept.and_then(|kept| kept.token.clone())
 }
 
 fn wanted(settings: &Settings) -> Option<Https> {

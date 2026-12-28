@@ -295,6 +295,8 @@ mod tests {
             (Method::PUT, "/api/settings/secure"),
             (Method::DELETE, "/api/settings/secure"),
             (Method::DELETE, "/api/settings/secure/token"),
+            (Method::POST, "/api/settings/secure/domains"),
+            (Method::GET, "/api/settings/secure/ports/8443"),
         ] {
             for held in ["", "0123"] {
                 let answer = ask(&app, method.as_str(), path, held, Value::Null).await;

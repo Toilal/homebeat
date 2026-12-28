@@ -1,10 +1,15 @@
 <script setup lang="ts">
-import type { Https, Settings, Step } from "../api/generated";
+import type { Https, Rule, Settings, Step } from "../api/generated";
 import { dateTime } from "../dates";
+import BoxRule from "./BoxRule.vue";
 import QrCode from "./QrCode.vue";
 import SecureForm from "./SecureForm.vue";
 
-defineProps<{ https?: Https | null; settings?: Settings }>();
+defineProps<{
+  https?: Https | null;
+  rule?: Rule | null;
+  settings?: Settings;
+}>();
 
 const FAILURES: Record<Step, string> = {
   address: "Le nom n’a pas pu être associé à cette machine.",
@@ -60,13 +65,7 @@ const FAILURES: Record<Step, string> = {
           >
             Recherche de l’adresse publique de la box…
           </p>
-          <p class="mt-2">
-            Sur la box, menez le port {{ https.internet.public_port }} (TCP) au
-            port {{ https.internet.local_port }} de
-            {{ https.internet.local_address ?? "cette machine" }}, et
-            réservez-lui cette adresse locale. Chez certains fournisseurs, seuls
-            certains ports peuvent être ouverts.
-          </p>
+          <BoxRule :internet="https.internet" :rule />
         </div>
         <v-alert
           v-for="failure in https.failures"
