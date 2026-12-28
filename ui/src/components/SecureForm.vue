@@ -66,8 +66,11 @@ async function act(action: () => Promise<unknown>) {
     </v-radio-group>
     <v-text-field
       v-model="draft.name"
-      label="Nom"
-      :placeholder="draft.dns === 'desec' ? 'maison.example.org' : 'NOM.duckdns.org'"
+      label="Nom de homebeat"
+      hint="L’adresse à ouvrir, au complet."
+      persistent-hint
+      class="mb-4"
+      :placeholder="draft.dns === 'desec' ? 'homebeat.maison.example.org' : 'NOM.duckdns.org'"
       autocapitalize="off"
       autocomplete="off"
       spellcheck="false"
@@ -76,8 +79,9 @@ async function act(action: () => Promise<unknown>) {
     <v-text-field
       v-if="draft.dns === 'desec'"
       v-model="draft.zone"
-      label="Zone"
-      hint="Le domaine créé chez deSEC, si ce n’est pas le nom lui-même."
+      label="Domaine créé chez deSEC"
+      placeholder="maison.example.org"
+      hint="Tel qu’il est dans votre liste de domaines chez deSEC : c’est la fin du nom. Laissez vide si c’est le nom entier."
       persistent-hint
       class="mb-4"
       autocapitalize="off"

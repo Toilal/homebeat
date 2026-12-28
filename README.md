@@ -38,7 +38,7 @@ itself. The settings page asks for a name, held by one of two free services, and
 - **[deSEC](https://desec.io)**, with a domain of your own. To leave the domain where it is,
   create only a subdomain at deSEC, such as `home.example.org`, and add two `NS` records for
   `home` at your current provider: `ns1.desec.io.` and `ns2.desec.org.`. Then give a name in
-  it, such as `homebeat.home.example.org`, and the zone, `home.example.org`.
+  it, such as `homebeat.home.example.org`, and that domain, `home.example.org`.
   [Limit the token](https://desec.readthedocs.io/en/latest/auth/tokens.html) to what homebeat
   writes: after the default policy, which allows nothing, one for `A` on `homebeat` and one for
   `TXT` on `_acme-challenge.homebeat`.
