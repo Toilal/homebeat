@@ -424,6 +424,19 @@ test('an address that waits for the box or for the name is not said to be open',
   }
 })
 
+test('another port behind the box asks for another rule', async () => {
+  const internet = { ...filledIn, reach: 'internet', public_port: 443 } as const
+  service.settings = { http_port: 8080, has_password: true, secure: internet }
+  await open('/parametres')
+  expect(secure().text()).not.toContain('La règle de la box')
+  await field('Port de l’accès sécurisé').setValue('9443')
+  expect(secure().text()).toContain('devra mener le port 443 au port 9443')
+  expect(secure().text()).not.toContain('L’adresse va changer')
+  await field('Port de l’accès sécurisé').setValue('8443')
+  await field('Port ouvert sur la box').setValue('444')
+  expect(secure().text()).toContain('devra mener le port 444 au port 8443')
+})
+
 test('from the internet, the simple address is the one of the machine', async () => {
   service.https = {
     address: `https://${location.hostname}`,
