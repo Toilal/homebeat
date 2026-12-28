@@ -116,6 +116,9 @@ async function act(action: () => Promise<unknown>) {
       </p>
       {{ keepsToken ? 'Le jeton est enregistré. Il' : 'Le jeton' }} ne se change que depuis
       <a :href="`${settings.token_address}/parametres`" class="text-primary">l’adresse sécurisée</a>.
+      <template v-if="saved?.reach === 'internet'">
+        Si elle ne s’ouvre pas de la maison, désactivez l’accès sécurisé : il se changera ici.
+      </template>
     </div>
     <v-text-field
       v-else
