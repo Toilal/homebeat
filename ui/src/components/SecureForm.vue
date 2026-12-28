@@ -25,6 +25,9 @@ const renamed = computed(() => draft.value.name.trim().toLowerCase() !== saved.v
 const moves = computed(
   () => saved.value?.on && (renamed.value || portOf(draft.value.port) !== saved.value.port),
 )
+const replaced = computed(
+  () => saved.value?.on && (renamed.value || draft.value.staging !== saved.value.staging),
+)
 const overHttp = location.protocol === 'http:'
 
 async function save() {
@@ -119,14 +122,18 @@ async function act(action: () => Promise<unknown>) {
       color="primary"
       @update:model-value="(staging) => (draft.staging = !!staging)"
     />
-    <v-alert v-if="moves" type="warning" variant="tonal" class="mb-4">
-      <p>
+    <v-alert v-if="moves || replaced" type="warning" variant="tonal" class="mb-4">
+      <p v-if="moves">
         L’adresse va changer : les applications installées, les favoris et les codes scannés
         garderont l’ancienne.
       </p>
-      <p v-if="renamed">
-        Un certificat sera demandé pour ce nom. Il n’en est donné que cinq par semaine pour un même
-        nom.
+      <p v-if="replaced">
+        Un autre certificat remplacera l’actuel.
+        {{
+          draft.staging
+            ? 'Les applications installées ne s’ouvriront plus avec un certificat de test.'
+            : 'Il n’en est donné que cinq par semaine pour un même nom.'
+        }}
       </p>
     </v-alert>
     <div class="d-flex flex-wrap ga-2">
