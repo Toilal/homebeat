@@ -349,6 +349,7 @@ test('what is wrong is said under its field, and stays typed', async () => {
 })
 
 test('another port for the secure access warns, then gives the address to open', async () => {
+  service.https = { address: 'https://home.example.org:8443', expires: 4_000_000_000, failures: [] }
   service.settings = { http_port: 8080, secure: filledIn }
   await open('/parametres')
   expect(secure().text()).not.toContain('L’adresse va changer')
@@ -364,6 +365,20 @@ test('another port for the secure access warns, then gives the address to open',
   expect(link.text()).toBe('https://home.example.org:9443')
   await field('Nom').setValue('other.example.org')
   expect(secure().text()).toContain('cinq par semaine')
+})
+
+test('another name gives the simple address until its certificate is there', async () => {
+  service.https = { address: 'https://home.example.org:8443', expires: 4_000_000_000, failures: [] }
+  service.settings = { http_port: 8080, secure: filledIn }
+  await open('/parametres')
+  const name = 'other.example.org'
+  service.answer = () => [200, { http_port: 8080, secure: { ...filledIn, name } }]
+  await field('Nom').setValue(name)
+  await secure().get('form').trigger('submit')
+  await flushPromises()
+  expect(app.text()).toContain(`https://${name}:8443 une fois son certificat obtenu`)
+  expect(app.find(`a[href^="https://${name}"]`).exists()).toBe(false)
+  expect(app.find(`a[href="http://${location.hostname}:8080/parametres"]`).exists()).toBe(true)
 })
 
 test('the secure access is turned off, then its token forgotten', async () => {
