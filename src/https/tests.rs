@@ -29,12 +29,19 @@ use tokio_rustls::{TlsConnector, client::TlsStream};
 use x509_parser::parse_x509_certificate;
 
 use super::*;
-use crate::{config::Config, home::tests::home, web};
+use crate::{control::Control, home::tests::home, settings::tests::secure, web};
 
 const DAY: i64 = 24 * 3600;
 const TOKEN: &str = "s3cret-token";
-const DESEC: &str = "name = 'home.example.org'\ndns = 'desec'\nzone = 'example.org'";
-const DUCKDNS: &str = "name = 'home.duckdns.org'\ndns = 'duckdns'";
+const DESEC: Table = (
+    settings::Dns::Desec,
+    "home.example.org",
+    Some("example.org"),
+);
+const DUCKDNS: Table = (settings::Dns::Duckdns, "home.duckdns.org", None);
+
+/// The service, the name and the zone.
+type Table = (settings::Dns, &'static str, Option<&'static str>);
 
 struct Fake {
     url: String,
@@ -282,38 +289,42 @@ async fn answer(State(fake): State<Arc<Fake>>, request: Request) -> Response {
     (status, nonce, location, axum::Json(body)).into_response()
 }
 
-fn config(table: &str) -> config::Https {
+/// On this machine only, on a port that is free.
+fn config((dns, name, zone): Table) -> settings::Https {
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let listen = port.local_addr().unwrap();
-    let text = format!("[https]\nlisten = '{listen}'\n{table}\ntoken = '{TOKEN}'");
-    let folder = tempfile::tempdir().unwrap();
-    let file = folder.path().join("homebeat.toml");
-    std::fs::write(&file, text).unwrap();
-    Config::load(&file).unwrap().https.unwrap()
+    let https = secure(dns, name, zone, Some(TOKEN)).check().unwrap();
+    settings::Https { listen, ..https }
 }
 
 struct Running {
     fake: Arc<Fake>,
     home: Arc<Home>,
-    config: config::Https,
+    config: settings::Https,
     task: JoinHandle<()>,
 }
 
-fn run(fake: &Arc<Fake>, config: &config::Https, file: &Path) -> Running {
+fn run(fake: &Arc<Fake>, config: &settings::Https, file: &Path) -> Running {
     run_on(fake, fake.services(), config, file)
 }
 
-fn run_on(fake: &Arc<Fake>, services: Services, config: &config::Https, file: &Path) -> Running {
+fn run_on(fake: &Arc<Fake>, services: Services, config: &settings::Https, file: &Path) -> Running {
     let home = Arc::new(home());
     let address = {
         let fake = fake.clone();
         move || (*fake.address.lock().unwrap()).ok_or(ErrorKind::NetworkUnreachable.into())
     };
-    let app = web::router(home.clone());
+    let app = web::router(Control::new(home.clone(), None).0);
     let task = tokio::spawn({
         let (config, file) = (config.clone(), file.to_owned());
         let home = home.clone();
-        async move { run_with(services, address, config, file, home, app).await }
+        async move {
+            let mut changes = home.subscribe();
+            let closed = async move {
+                let _ = changes.wait_for(Option::is_none).await;
+            };
+            run_with(services, address, config, file, home, app, closed).await;
+        }
     });
     Running {
         fake: fake.clone(),
@@ -938,6 +949,60 @@ async fn a_port_already_taken_is_told_until_it_is_free() {
     running.stop().await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn the_access_follows_what_is_wanted_without_a_restart() {
+    let fake = Fake::start().await;
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("https");
+    let home = Arc::new(home());
+    let first = config(DESEC);
+    let (wanted, changes) = watch::channel(None);
+    let task = tokio::spawn({
+        let (services, address) = (fake.services(), || Ok(Ipv4Addr::LOCALHOST));
+        let app = web::router(Control::new(home.clone(), None).0);
+        let (file, home) = (file.clone(), home.clone());
+        let services = move |_: &settings::Https| services.clone();
+        follow_with(services, address, changes, file, home, app)
+    });
+    let mut running = Running {
+        fake: fake.clone(),
+        home,
+        config: first.clone(),
+        task,
+    };
+    wanted.send_replace(Some(first.clone()));
+    let served = |port: u16| {
+        move |https: &Https| {
+            let ends = format!(":{port}");
+            https.address.as_ref().is_some_and(|a| a.ends_with(&ends))
+        }
+    };
+    running.until("on", served(first.listen.port())).await;
+    running.until_kept(&file).await;
+    let serial = running.serial().await;
+    let mut page = running.get("/api/events").await;
+    read_until(&mut page, "text/event-stream").await;
+
+    let moved = settings::Https {
+        listen: config(DESEC).listen,
+        ..first.clone()
+    };
+    wanted.send_replace(Some(moved.clone()));
+    running.until("moved", served(moved.listen.port())).await;
+    running.config = moved.clone();
+    assert_eq!(running.serial().await, serial);
+    assert_eq!(fake.orders(), 1);
+    assert!(TcpStream::connect(first.listen).await.is_err());
+
+    wanted.send_replace(None);
+    let start = Instant::now();
+    while running.home.https().is_some() || TcpStream::connect(moved.listen).await.is_ok() {
+        assert!(start.elapsed().as_secs() < 20, "still on");
+        sleep(Duration::from_millis(5)).await;
+    }
+    running.stop().await;
+}
+
 #[test]
 fn attempts_are_further_and_further_apart() {
     let services = Services::new(&config(DESEC));
@@ -964,12 +1029,12 @@ async fn a_certificate_for_another_name_or_authority_is_left_out() {
     keep(&file, &fake.certificate(&config.name, 1));
     assert!(Saved::load(&file, &config).certificate.is_some());
 
-    let other = config::Https {
+    let other = settings::Https {
         name: "other.example.org".to_owned(),
         ..config.clone()
     };
     assert!(Saved::load(&file, &other).certificate.is_none());
-    let staging = config::Https {
+    let staging = settings::Https {
         staging: true,
         ..config.clone()
     };

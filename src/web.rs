@@ -9,18 +9,18 @@ use utoipa_axum::router::OpenApiRouter;
 
 use crate::{
     api::{self, AppState},
-    home::Home,
+    control::Control,
     ui,
 };
 
 #[derive(utoipa::OpenApi)]
 struct ApiDoc;
 
-pub fn router(home: Arc<Home>) -> Router {
-    parts(home).0
+pub fn router(control: Arc<Control>) -> Router {
+    parts(control).0
 }
 
-fn parts(home: Arc<Home>) -> (Router, OpenApi) {
+fn parts(control: Arc<Control>) -> (Router, OpenApi) {
     let mut doc = ApiDoc::openapi();
     doc.info = Info::new("homebeat", "1");
     let (router, doc) = OpenApiRouter::with_openapi(doc)
@@ -29,7 +29,7 @@ fn parts(home: Arc<Home>) -> (Router, OpenApi) {
     let router = router
         .route("/health", get(|| async { "ok" }))
         .fallback(ui::serve)
-        .with_state(AppState::new(home));
+        .with_state(AppState::new(control));
     (router, doc)
 }
 
@@ -46,9 +46,13 @@ mod tests {
 
     use super::*;
     use crate::home::{
-        Discovery,
+        Discovery, Home,
         tests::{home, plug},
     };
+
+    fn control(home: &Arc<Home>) -> Arc<Control> {
+        Control::new(home.clone(), None).0
+    }
 
     async fn send(home: &Arc<Home>, method: &str, path: &str, body: &str) -> (StatusCode, String) {
         let request = Request::builder()
@@ -57,7 +61,7 @@ mod tests {
             .header("content-type", "application/json")
             .body(Body::from(body.to_owned()))
             .unwrap();
-        let response = router(home.clone()).oneshot(request).await.unwrap();
+        let response = router(control(home)).oneshot(request).await.unwrap();
         let status = response.status();
         let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
         (status, String::from_utf8(body.to_vec()).unwrap())
@@ -129,7 +133,7 @@ mod tests {
     async fn the_events_tell_a_change_and_end_when_homebeat_stops() {
         let home = Arc::new(home());
         let request = Request::get("/api/events").body(Body::empty()).unwrap();
-        let response = router(home.clone()).oneshot(request).await.unwrap();
+        let response = router(control(&home)).oneshot(request).await.unwrap();
         home.update(vec![plug("192.0.2.1")]);
         let mut body = response.into_body();
         let first = body.frame().await.unwrap().unwrap().into_data().unwrap();
@@ -141,7 +145,11 @@ mod tests {
     #[test]
     fn the_committed_schema_is_current() {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/ui/openapi.json");
-        let schema = parts(Arc::new(home())).1.to_pretty_json().unwrap() + "\n";
+        let schema = parts(control(&Arc::new(home())))
+            .1
+            .to_pretty_json()
+            .unwrap()
+            + "\n";
         if env::var_os("UPDATE_OPENAPI").is_some() {
             fs::write(path, &schema).unwrap();
         }

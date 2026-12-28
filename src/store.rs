@@ -1,11 +1,21 @@
-use std::path::Path;
+use std::{
+    fs::{OpenOptions, Permissions},
+    io,
+    os::unix::fs::{OpenOptionsExt, PermissionsExt},
+    path::Path,
+};
 
-use rusqlite::{Connection, Result, Row, types::Type};
+use rusqlite::{Connection, OptionalExtension, Result, Row, types::Type};
+use serde::de::DeserializeOwned;
 
-use crate::device::{Category, Device, Kind};
+use crate::{
+    device::{Category, Device, Kind},
+    settings::Settings,
+};
 
 /// Each one takes the schema to the next version. Never change one that was released.
-const MIGRATIONS: [&str; 1] = ["
+const MIGRATIONS: [&str; 2] = [
+    "
     CREATE TABLE device (
         id TEXT PRIMARY KEY,
         category TEXT NOT NULL,
@@ -16,19 +26,31 @@ const MIGRATIONS: [&str; 1] = ["
         port INTEGER,
         last_seen INTEGER NOT NULL
     ) STRICT;
-"];
+",
+    "
+    CREATE TABLE setting (
+        name TEXT PRIMARY KEY,
+        -- JSON
+        value TEXT NOT NULL
+    ) STRICT;
+",
+];
+
+const HTTP_PORT: &str = "http_port";
+const SECURE: &str = "secure";
 
 const VERSION: i64 = MIGRATIONS.len().cast_signed() as i64;
 
-/// The devices added to the home, on disk.
+/// The devices added to the home and the settings, on disk.
 pub struct Store {
     connection: Connection,
 }
 
 impl Store {
     pub fn open(path: &Path) -> std::result::Result<Self, String> {
-        Connection::open(path)
+        keep_private(path)
             .map_err(|error| error.to_string())
+            .and_then(|()| Connection::open(path).map_err(|error| error.to_string()))
             .and_then(Self::migrate)
             .map_err(|error| format!("cannot open the database {}: {error}", path.display()))
     }
@@ -104,11 +126,64 @@ impl Store {
         transaction.commit()
     }
 
+    pub fn settings(&self) -> std::result::Result<Settings, String> {
+        let default = Settings::default();
+        Ok(Settings {
+            http_port: self.setting(HTTP_PORT)?.unwrap_or(default.http_port),
+            secure: self.setting(SECURE)?.flatten(),
+        })
+    }
+
+    /// An error does not tell the value: it may hold a secret.
+    fn setting<T: DeserializeOwned>(&self, name: &str) -> std::result::Result<Option<T>, String> {
+        let value: Option<String> = self
+            .connection
+            .query_row("SELECT value FROM setting WHERE name = ?1", [name], |row| {
+                row.get(0)
+            })
+            .optional()
+            .map_err(|error| error.to_string())?;
+        value
+            .map(|value| serde_json::from_str(&value))
+            .transpose()
+            .map_err(|_| format!("the setting {name} cannot be read"))
+    }
+
+    pub fn save_settings(&mut self, settings: &Settings) -> std::result::Result<(), String> {
+        let values = [
+            (HTTP_PORT, serde_json::to_string(&settings.http_port)),
+            (SECURE, serde_json::to_string(&settings.secure)),
+        ];
+        let error = |error: rusqlite::Error| error.to_string();
+        let transaction = self.connection.transaction().map_err(error)?;
+        for (name, value) in values {
+            let value = value.map_err(|error| error.to_string())?;
+            transaction
+                .execute(
+                    "INSERT OR REPLACE INTO setting (name, value) VALUES (?1, ?2)",
+                    (name, value),
+                )
+                .map_err(error)?;
+        }
+        transaction.commit().map_err(error)
+    }
+
     pub fn remove(&mut self, id: &str) -> Result<()> {
         self.connection
             .execute("DELETE FROM device WHERE id = ?1", [id])
             .map(drop)
     }
+}
+
+/// For its owner only: it holds secrets. SQLite gives its journal the same rights.
+fn keep_private(database: &Path) -> io::Result<()> {
+    OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(database)?
+        .set_permissions(Permissions::from_mode(0o600))
 }
 
 fn named<T>(row: &Row, index: usize, parse: impl Fn(&str) -> Option<T>) -> Result<T> {
@@ -122,6 +197,7 @@ fn named<T>(row: &Row, index: usize, parse: impl Fn(&str) -> Option<T>) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::{Dns, tests::secure};
 
     fn device() -> Device {
         Device {
@@ -156,6 +232,52 @@ mod tests {
         store.save([&device()]).unwrap();
         store.save([&moved]).unwrap();
         assert_eq!(store.devices().unwrap(), [moved]);
+    }
+
+    #[test]
+    fn the_settings_are_the_usual_ones_until_saved() {
+        let mut store = Store::in_memory();
+        assert_eq!(store.settings(), Ok(Settings::default()));
+        let settings = Settings {
+            http_port: 81,
+            secure: Some(secure(Dns::Desec, "home.example.org", None, Some("t"))),
+        };
+        store.save_settings(&settings).unwrap();
+        assert_eq!(store.settings(), Ok(settings));
+        store.save_settings(&Settings::default()).unwrap();
+        assert_eq!(store.settings(), Ok(Settings::default()));
+    }
+
+    #[test]
+    fn a_setting_that_cannot_be_read_is_named_without_its_value() {
+        let store = Store::in_memory();
+        let broken = "INSERT INTO setting VALUES ('secure', '\"s3cret\"')";
+        store.connection.execute(broken, []).unwrap();
+        let error = store.settings().unwrap_err();
+        assert!(
+            error.contains("secure") && !error.contains("s3cret"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn the_database_is_for_its_owner_only_even_if_it_was_not() {
+        let folder = tempfile::tempdir().unwrap();
+        let mode = |path: &Path| path.metadata().unwrap().permissions().mode() & 0o777;
+        let new = folder.path().join("new.db");
+        Store::open(&new).unwrap();
+        assert_eq!(mode(&new), 0o600);
+
+        let old = folder.path().join("old.db");
+        let mut connection = Connection::open(&old).unwrap();
+        let before = connection.transaction().unwrap();
+        before.execute_batch(MIGRATIONS[0]).unwrap();
+        before.pragma_update(None, "user_version", 1).unwrap();
+        before.commit().unwrap();
+        std::fs::set_permissions(&old, Permissions::from_mode(0o644)).unwrap();
+        let mut store = Store::open(&old).unwrap();
+        assert_eq!(mode(&old), 0o600);
+        store.save_settings(&Settings::default()).unwrap();
     }
 
     #[test]

@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import type { Https, Step } from "../api/generated";
+import type { Https, Settings, Step } from "../api/generated";
 import { dateTime } from "../dates";
 import QrCode from "./QrCode.vue";
+import SecureForm from "./SecureForm.vue";
 
-defineProps<{ https?: Https | null }>();
+defineProps<{ https?: Https | null; settings?: Settings }>();
 
 const FAILURES: Record<Step, string> = {
   address: "Le nom n’a pas pu être associé à cette machine.",
@@ -17,8 +18,8 @@ const FAILURES: Record<Step, string> = {
     <v-card-text class="any-wrap">
       <h2 class="text-title-medium mb-2">Accès sécurisé</h2>
       <p v-if="!https">
-        Non configuré. La section <code>[https]</code> du fichier de
-        configuration donne à homebeat une adresse sécurisée.
+        Désactivé. Il donne à homebeat une adresse en <code>https</code>, que
+        les téléphones demandent pour installer l’application.
       </p>
       <template v-else>
         <template v-if="https.address">
@@ -62,6 +63,7 @@ const FAILURES: Record<Step, string> = {
           </p>
         </v-alert>
       </template>
+      <SecureForm v-if="settings" :settings class="mt-6" />
     </v-card-text>
   </v-card>
 </template>

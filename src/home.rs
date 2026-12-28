@@ -11,6 +11,7 @@ use utoipa::ToSchema;
 use crate::{
     device::{Device, Found},
     https::Https,
+    settings::Settings,
     store::Store,
 };
 
@@ -43,18 +44,21 @@ struct Inner {
     added: BTreeMap<String, Device>,
     found: BTreeMap<String, Found>,
     discovery: Discovery,
+    settings: Settings,
     https: Option<Https>,
 }
 
 impl Home {
     pub fn new(store: Store) -> Result<Self, String> {
         let added = store.devices().map_err(|error| error.to_string())?;
+        let settings = store.settings()?;
         Ok(Self {
             inner: Mutex::new(Inner {
                 store,
                 added: by_id(added, |device| &device.id),
                 found: BTreeMap::new(),
                 discovery: Discovery::Searching,
+                settings,
                 https: None,
             }),
             changes: watch::Sender::new(Some(0)),
@@ -168,7 +172,19 @@ impl Home {
         }
     }
 
-    /// None when it is not configured.
+    pub fn settings(&self) -> Settings {
+        self.lock().settings.clone()
+    }
+
+    pub fn save_settings(&self, settings: Settings) -> Result<(), String> {
+        let mut inner = self.lock();
+        inner.store.save_settings(&settings)?;
+        inner.settings = settings;
+        self.changed();
+        Ok(())
+    }
+
+    /// None when it is turned off.
     pub fn https(&self) -> Option<Https> {
         let mut https = self.lock().https.clone();
         if let Some(https) = &mut https
@@ -179,12 +195,19 @@ impl Home {
         https
     }
 
-    pub fn set_https(&self, https: Https) {
+    pub fn set_https(&self, https: Option<Https>) {
         let mut inner = self.lock();
-        if inner.https.as_ref() != Some(&https) {
-            inner.https = Some(https);
+        if inner.https != https {
+            inner.https = https;
             self.changed();
         }
+    }
+
+    /// The `https` address, when it can be used in place of the `http` one.
+    pub fn working_https(&self) -> Option<String> {
+        self.https()
+            .filter(|https| https.failures.is_empty())
+            .and_then(|https| https.address)
     }
 
     pub fn subscribe(&self) -> watch::Receiver<Option<u64>> {
