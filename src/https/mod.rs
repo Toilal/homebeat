@@ -5,6 +5,7 @@ mod certificate;
 mod dns;
 mod places;
 mod redirect;
+mod settling;
 #[cfg(test)]
 mod tests;
 
@@ -43,6 +44,7 @@ use self::{
     certificate::{Certificate, Saved},
     dns::Dns,
     redirect::Redirect,
+    settling::Settling,
 };
 use crate::{
     control::CLOSING,
@@ -125,8 +127,7 @@ struct Services {
     desec: String,
     duckdns: String,
     seen: String,
-    /// From the challenge being published to every name server having it.
-    settling: Duration,
+    settling: Settling,
     /// Between two attempts; the last one goes on.
     retries: [Duration; 4],
     /// Between two looks at the certificate.
@@ -152,11 +153,7 @@ impl Services {
             desec: DESEC.to_owned(),
             duckdns: "https://www.duckdns.org".to_owned(),
             seen: "https://checkipv4.dedyn.io".to_owned(),
-            settling: match config.service {
-                // Its second name server is minutes behind the first.
-                settings::DnsService::Desec { .. } => 5 * MINUTE,
-                settings::DnsService::Duckdns { .. } => MINUTE,
-            },
+            settling: Settling::of(&config.service),
             retries: [MINUTE, 10 * MINUTE, 100 * MINUTE, 24 * 60 * MINUTE],
             certificate: 12 * 60 * MINUTE,
             address: 5 * MINUTE,
@@ -558,7 +555,7 @@ impl Keeper<'_> {
     }
 
     async fn renew(&mut self, replace: bool) -> Result<(), Error> {
-        let limit = self.services.settling + 15 * MINUTE;
+        let limit = self.services.settling.longest + 15 * MINUTE;
         timeout(limit, self.obtain(replace))
             .await
             .unwrap_or_else(|_| Err(Error::new("Let's Encrypt takes too long to answer")))
@@ -573,7 +570,7 @@ impl Keeper<'_> {
             }
             order => order?,
         };
-        let settling = self.services.settling;
+        let settling = &self.services.settling;
         let certificate = acme::certificate(order, self.dns, self.name, settling).await?;
         self.status.certified(certificate.until);
         self.saved.certificate = Some(certificate.clone());
