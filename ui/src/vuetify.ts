@@ -10,7 +10,13 @@ const field = { variant: 'outlined', density: 'comfortable', rounded: 'lg', colo
 export const newVuetify = () =>
   createVuetify({
     icons: { defaultSet: 'mdi', aliases, sets: { mdi } },
-    defaults: { VTextField: field, VTextarea: field, VSelect: field, VAutocomplete: field },
+    defaults: {
+      VTextField: field,
+      VTextarea: field,
+      VSelect: field,
+      VAutocomplete: field,
+      VCombobox: field,
+    },
     theme: {
       defaultTheme: savedTheme(),
       themes: {

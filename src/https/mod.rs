@@ -34,7 +34,11 @@ use tokio::{
 };
 use utoipa::ToSchema;
 
-pub use self::{certificate::file, places::Place};
+pub use self::{
+    certificate::file,
+    dns::{DESEC, NoDomains, domains},
+    places::Place,
+};
 use self::{
     certificate::{Certificate, Saved},
     dns::Dns,
@@ -144,7 +148,7 @@ impl Services {
         Self {
             client,
             letsencrypt: letsencrypt.url().to_owned(),
-            desec: "https://desec.io".to_owned(),
+            desec: DESEC.to_owned(),
             duckdns: "https://www.duckdns.org".to_owned(),
             seen: "https://checkipv4.dedyn.io".to_owned(),
             settling: match config.service {

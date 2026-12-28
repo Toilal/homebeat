@@ -27,3 +27,8 @@
   padding-right: max(16px, env(safe-area-inset-right));
   padding-bottom: calc(16px + env(safe-area-inset-bottom));
 }
+
+.whole-titles .v-list-item-title {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}

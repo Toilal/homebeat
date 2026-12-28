@@ -4,7 +4,7 @@ use std::{net::IpAddr, sync::Arc};
 
 use axum::{
     Json,
-    extract::{FromRequestParts, State},
+    extract::{FromRequestParts, Path, State},
     http::{StatusCode, header::HOST, request::Parts},
     response::{IntoResponse, Response},
 };
@@ -16,7 +16,7 @@ use super::{AppState, failure};
 use crate::{
     control::{Control, Refused},
     https::OverHttps,
-    settings::{Dns, Problem, Reach, Secure, Token},
+    settings::{Dns, Problem, Reach, Reason, Secure, Token},
 };
 
 /// What is set
@@ -72,12 +72,30 @@ struct NewSecureAccess {
     password: Option<String>,
 }
 
+/// Whose domains are looked up
+#[derive(Deserialize, ToSchema)]
+struct Account {
+    /// Of deSEC; without it, the one kept is used
+    token: Option<String>,
+}
+
+/// Whether the secure access can have a port
+#[derive(Serialize, ToSchema)]
+struct PortCheck {
+    /// None when it can
+    problem: Option<Reason>,
+    /// Another one it can have, when this one cannot be had
+    free: Option<u16>,
+}
+
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(settings))
         .routes(routes!(set_http_port))
         .routes(routes!(set_secure, turn_secure_off))
         .routes(routes!(forget_token))
+        .routes(routes!(domains))
+        .routes(routes!(check_port))
 }
 
 /// The settings, without the secrets
@@ -162,6 +180,38 @@ async fn forget_token(from: OwnPage, State(state): State<AppState>) -> Response 
     answer(changed, from, &state)
 }
 
+/// The domains of a deSEC account
+#[utoipa::path(post, path = "/settings/secure/domains", request_body = Account, responses(
+    (status = OK, description = "Their names; nothing is saved", body = [String]),
+    (status = UNPROCESSABLE_ENTITY, description = "The token is not taken", body = [Problem]),
+    (status = BAD_GATEWAY, description = "deSEC does not answer"),
+))]
+async fn domains(
+    from: OwnPage,
+    State(state): State<AppState>,
+    Json(account): Json<Account>,
+) -> Response {
+    let token = account.token.as_deref().map(Token::new);
+    match state.control.domains(token, from.over_https).await {
+        Ok(domains) => Json(domains).into_response(),
+        Err(refused) => refusal(refused),
+    }
+}
+
+/// Whether the secure access can have that port
+#[utoipa::path(get, path = "/settings/secure/ports/{port}", params(("port" = u16, Path)), responses(
+    (status = OK, description = "Nothing is changed", body = PortCheck),
+))]
+async fn check_port(
+    _: OwnPage,
+    State(state): State<AppState>,
+    Path(port): Path<u16>,
+) -> Json<PortCheck> {
+    let (problem, free) = state.control.secure_port(port).unzip();
+    let free = free.flatten();
+    Json(PortCheck { problem, free })
+}
+
 /// Goes on to its end even when the page that asked for it goes away: what is saved is applied.
 async fn change<F, C>(state: &AppState, change: F) -> Result<(), Refused>
 where
@@ -177,11 +227,21 @@ where
 fn answer(changed: Result<(), Refused>, from: OwnPage, state: &AppState) -> Response {
     match changed {
         Ok(()) => Json(current(from, state)).into_response(),
-        Err(Refused::Problems(problems)) => {
+        Err(refused) => refusal(refused),
+    }
+}
+
+fn refusal(refused: Refused) -> Response {
+    match refused {
+        Refused::Problems(problems) => {
             (StatusCode::UNPROCESSABLE_ENTITY, Json(problems)).into_response()
         }
-        Err(Refused::StillOn) => StatusCode::CONFLICT.into_response(),
-        Err(Refused::Failed(error)) => failure(&error),
+        Refused::StillOn => StatusCode::CONFLICT.into_response(),
+        Refused::Unavailable(error) => {
+            eprintln!("the domains cannot be looked up: {error}");
+            StatusCode::BAD_GATEWAY.into_response()
+        }
+        Refused::Failed(error) => failure(&error),
     }
 }
 
@@ -266,7 +326,10 @@ mod tests {
     use axum::{
         Router,
         body::{Body, to_bytes},
-        http::{Method, Request, header::CONTENT_TYPE},
+        http::{
+            Method, Request,
+            header::{AUTHORIZATION, CONTENT_TYPE},
+        },
     };
     use serde_json::{Value, json};
     use tower::ServiceExt;
@@ -394,6 +457,112 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
     }
 
+    const DOMAINS: &str = "/api/settings/secure/domains";
+
+    /// A page of a homebeat for which deSEC is one that knows a single token.
+    async fn with_desec(home: &Arc<Home>) -> Router {
+        let answer = async |headers: axum::http::HeaderMap| match headers[AUTHORIZATION].as_bytes()
+        {
+            b"Token s3cret" => {
+                let domains = json!([{ "name": "b.example.org" }, { "name": "a.example.org" }]);
+                (StatusCode::OK, Json(domains))
+            }
+            b"Token s3cret-limited" => (StatusCode::FORBIDDEN, Json(Value::Null)),
+            b"Token s3cret-many" => (StatusCode::BAD_REQUEST, Json(json!([]))),
+            b"Token s3cret-odd" => (StatusCode::OK, Json(json!({ "s3cret-odd": 1 }))),
+            _ => (StatusCode::UNAUTHORIZED, Json(Value::Null)),
+        };
+        let desec = Router::new().route("/api/v1/domains/", axum::routing::get(answer));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, desec).await.unwrap() });
+        let mut control = Control::new(home.clone(), None).0;
+        Arc::get_mut(&mut control).unwrap().desec = url;
+        web::router(control)
+    }
+
+    #[tokio::test]
+    async fn the_domains_of_a_token_are_looked_up_and_nothing_is_saved() {
+        let home = Arc::new(home());
+        let before = home.settings();
+        let app = with_desec(&home).await;
+        let look =
+            |token: Option<&str>| ask(&app, Method::POST, DOMAINS, json!({ "token": token }));
+        let both = json!(["b.example.org", "a.example.org"]);
+        assert_eq!(
+            look(Some(" s3cret\n")).await,
+            (StatusCode::OK, both.clone())
+        );
+        for (token, reason) in [
+            (None, "missing"),
+            (Some("not a token"), "invalid"),
+            (Some("other"), "unknown"),
+            (Some("s3cret-limited"), "unknown"),
+        ] {
+            let problems = json!([{ "field": "token", "reason": reason }]);
+            let expected = (StatusCode::UNPROCESSABLE_ENTITY, problems);
+            assert_eq!(look(token).await, expected, "{token:?}");
+        }
+        for odd in ["s3cret-many", "s3cret-odd"] {
+            assert_eq!(
+                look(Some(odd)).await,
+                (StatusCode::BAD_GATEWAY, Value::Null)
+            );
+        }
+        assert_eq!(home.settings(), before);
+
+        ask(&app, Method::PUT, SECURE, filled_in(Some("s3cret"))).await;
+        assert_eq!(look(None).await, (StatusCode::OK, both.clone()));
+        works(&home, now() + 1000);
+        let refused = json!([{ "field": "token", "reason": "over_https" }]);
+        assert_eq!(look(Some("s3cret")).await.1, refused);
+        assert_eq!(look(None).await, (StatusCode::OK, both));
+    }
+
+    #[tokio::test]
+    async fn desec_out_of_reach_is_told() {
+        let home = Arc::new(home());
+        let mut control = Control::new(home, None).0;
+        Arc::get_mut(&mut control).unwrap().desec = format!("http://127.0.0.1:{}", free_port());
+        let app = web::router(control);
+        let body = json!({ "token": "s3cret" });
+        let answer = ask(&app, Method::POST, DOMAINS, body).await;
+        assert_eq!(answer, (StatusCode::BAD_GATEWAY, Value::Null));
+    }
+
+    #[tokio::test]
+    async fn a_port_is_checked_before_it_is_saved() {
+        let home = Arc::new(home());
+        let app = app(&home);
+        let check = async |port: u16| {
+            let path = format!("/api/settings/secure/ports/{port}");
+            ask(&app, Method::GET, &path, Value::Null).await.1
+        };
+        let mine = free_port();
+        let free = json!({ "problem": null, "free": null });
+        assert_eq!(check(mine).await, free);
+        assert_eq!(
+            check(0).await,
+            json!({ "problem": "invalid", "free": null })
+        );
+        let same = check(8080).await;
+        assert_eq!(same["problem"], "same_port");
+
+        let other = crate::control::listen(mine).unwrap();
+        let taken = check(mine).await;
+        assert_eq!(taken["problem"], "taken");
+        let proposed = u16::try_from(taken["free"].as_u64().unwrap()).unwrap();
+        assert!(proposed > mine);
+        assert_eq!(check(proposed).await, free);
+        drop(other);
+
+        let mut secure = filled_in(Some("s3cret"));
+        secure["port"] = mine.into();
+        ask(&app, Method::PUT, SECURE, secure).await;
+        let _homebeat = crate::control::listen(mine).unwrap();
+        assert_eq!(check(mine).await, free);
+    }
+
     #[tokio::test]
     async fn test_certificates_do_not_make_https_the_only_way() {
         let home = Arc::new(home());
@@ -424,6 +593,8 @@ mod tests {
             (Method::PUT, SECURE, filled_in(Some("s3cret"))),
             (Method::DELETE, SECURE, Value::Null),
             (Method::DELETE, forget, Value::Null),
+            (Method::POST, DOMAINS, json!({ "token": "s3cret" })),
+            (Method::GET, "/api/settings/secure/ports/8443", Value::Null),
         ] {
             let mut request = request(method, path, &body);
             request

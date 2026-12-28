@@ -11,6 +11,7 @@ use utoipa::ToSchema;
 use crate::{
     access::{Key, Password},
     device::{Device, Found},
+    gateway::Rule,
     https::Https,
     settings::Settings,
     store::Store,
@@ -52,6 +53,7 @@ struct Inner {
     /// The devices signed in, and when each was last used
     sessions: BTreeMap<Key, i64>,
     https: Option<Https>,
+    rule: Option<Rule>,
 }
 
 impl Home {
@@ -68,6 +70,7 @@ impl Home {
                 settings,
                 sessions: sessions.into_iter().collect(),
                 https: None,
+                rule: None,
             }),
             changes: watch::Sender::new(Some(0)),
         })
@@ -257,6 +260,19 @@ impl Home {
         let mut inner = self.lock();
         if inner.https != https {
             inner.https = https;
+            self.changed();
+        }
+    }
+
+    /// The one the box is asked for, if any
+    pub fn rule(&self) -> Option<Rule> {
+        self.lock().rule.clone()
+    }
+
+    pub fn set_rule(&self, rule: Option<Rule>) {
+        let mut inner = self.lock();
+        if inner.rule != rule {
+            inner.rule = rule;
             self.changed();
         }
     }

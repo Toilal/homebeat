@@ -79,6 +79,7 @@ const chosen = computed({
   <SecureAccess
     v-if="status.status"
     :https="status.status.https"
+    :rule="status.status.rule"
     :settings="settings.settings"
     class="mt-6"
   />

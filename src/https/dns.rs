@@ -9,6 +9,7 @@ use axum::{
 };
 use http_body_util::BodyExt;
 use instant_acme::BodyWrapper;
+use serde::Deserialize;
 use serde_json::json;
 use tokio::time::timeout;
 
@@ -16,6 +17,9 @@ use super::{Client, Error, Services, is_public};
 use crate::settings::{self, DnsService, Token};
 
 const ANSWERING: Duration = Duration::from_secs(30);
+/// When a page waits for the answer
+const LOOKING: Duration = Duration::from_secs(10);
+pub const DESEC: &str = "https://desec.io";
 /// Seconds, above the least deSEC takes.
 const TTL: u32 = 3600;
 
@@ -122,13 +126,10 @@ impl Dns {
         records: &[String],
     ) -> Result<(), Error> {
         let body = json!([{ "subname": subname, "type": kind, "ttl": TTL, "records": records }]);
-        let mut token = HeaderValue::try_from(format!("Token {}", self.token.secret()))
-            .map_err(|_| Error::new("the token has characters it cannot have"))?;
-        token.set_sensitive(true);
         let request = Request::builder()
             .method(Method::PATCH)
             .uri(format!("{}/api/v1/domains/{zone}/rrsets/", self.base))
-            .header(AUTHORIZATION, token)
+            .header(AUTHORIZATION, desec_header(&self.token)?)
             .header(CONTENT_TYPE, "application/json")
             .body(BodyWrapper::from(body.to_string().into_bytes()));
         let (status, headers, body) = self.call("deSEC", request).await?;
@@ -181,24 +182,73 @@ impl Dns {
         service: &str,
         request: axum::http::Result<Request<BodyWrapper<Bytes>>>,
     ) -> Result<(StatusCode, HeaderMap, Bytes), Error> {
-        let failed = |error: &dyn std::error::Error| {
-            let causes = causes(error);
-            Error::new(self.redact(&format!("{service} cannot be reached: {causes}")))
-        };
-        let request = request.map_err(|error| failed(&error))?;
-        let answer = async {
-            let response = self.client.request(request).await;
-            let (head, body) = response.map_err(|error| failed(&error))?.into_parts();
-            let body = body.collect().await.map_err(|error| failed(&error))?;
-            Ok((head.status, head.headers, body.to_bytes()))
-        };
-        timeout(ANSWERING, answer)
+        let answer = call(&self.client, service, request);
+        let answer = timeout(ANSWERING, answer)
             .await
-            .unwrap_or_else(|_| Err(Error::new(format!("{service} does not answer"))))
+            .unwrap_or_else(|_| Err(Error::new(format!("{service} does not answer"))));
+        answer.map_err(|error| Error {
+            message: self.redact(&error.message),
+            ..error
+        })
     }
 
     fn redact(&self, message: &str) -> String {
         message.replace(self.token.secret(), "…")
+    }
+}
+
+async fn call(
+    client: &Client,
+    service: &str,
+    request: axum::http::Result<Request<BodyWrapper<Bytes>>>,
+) -> Result<(StatusCode, HeaderMap, Bytes), Error> {
+    let failed = |error: &dyn std::error::Error| {
+        Error::new(format!("{service} cannot be reached: {}", causes(error)))
+    };
+    let request = request.map_err(|error| failed(&error))?;
+    let response = client.request(request).await;
+    let (head, body) = response.map_err(|error| failed(&error))?.into_parts();
+    let body = body.collect().await.map_err(|error| failed(&error))?;
+    Ok((head.status, head.headers, body.to_bytes()))
+}
+
+fn desec_header(token: &Token) -> Result<HeaderValue, Error> {
+    let mut header = HeaderValue::try_from(format!("Token {}", token.secret()))
+        .map_err(|_| Error::new("the token has characters it cannot have"))?;
+    header.set_sensitive(true);
+    Ok(header)
+}
+
+#[derive(Debug, PartialEq)]
+pub enum NoDomains {
+    /// deSEC does not take the token
+    Unknown,
+    Unavailable(String),
+}
+
+/// Those of the account the token is of.
+pub async fn domains(desec: &str, token: &Token) -> Result<Vec<String>, NoDomains> {
+    #[derive(Deserialize)]
+    struct Domain {
+        name: String,
+    }
+    let unavailable = |error: Error| NoDomains::Unavailable(error.message);
+    let client = super::client().map_err(|error| NoDomains::Unavailable(error.to_string()))?;
+    let request = Request::get(format!("{desec}/api/v1/domains/"))
+        .header(AUTHORIZATION, desec_header(token).map_err(unavailable)?)
+        .body(BodyWrapper::default());
+    let answer = timeout(LOOKING, call(&client, "deSEC", request)).await;
+    let answer = answer.unwrap_or_else(|_| Err(Error::new("deSEC does not answer")));
+    let (status, _, body) = answer.map_err(unavailable)?;
+    if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
+        return Err(NoDomains::Unknown);
+    }
+    let domains = serde_json::from_slice::<Vec<Domain>>(&body);
+    match domains {
+        Ok(domains) if status.is_success() => {
+            Ok(domains.into_iter().map(|domain| domain.name).collect())
+        }
+        _ => Err(NoDomains::Unavailable(format!("deSEC answers {status}"))),
     }
 }
 

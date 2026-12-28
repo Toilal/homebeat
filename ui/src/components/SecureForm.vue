@@ -1,10 +1,13 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 
 import type { Dns, Problem, Reach, Settings } from '../api/generated'
+import { domainFor, domainsOfAccount } from '../domains'
 import { draftOf } from '../draft'
+import { portCheckOf } from '../portCheck'
 import { portOf, textsOf } from '../problems'
 import { useSettingsStore } from '../stores/settings'
+import { useStatusStore } from '../stores/status'
 
 const props = defineProps<{ settings: Settings }>()
 
@@ -46,9 +49,79 @@ const ruleChanges = computed(
 const replaced = computed(
   () => saved.value?.on && (renamed.value || draft.value.staging !== saved.value.staging),
 )
+/** homebeat keeps the rule of the box by itself. */
+const status = useStatusStore()
+const keepsRule = computed(() => status.status?.rule?.state === 'set')
+
+const { found, state, lookUp, cancel } = domainsOfAccount()
+const ZONE_HINTS = {
+  typed:
+    'Tel qu’il est dans votre liste de domaines chez deSEC : c’est la fin du nom. Laissez vide si c’est le nom entier.',
+  looking: 'Recherche de vos domaines chez deSEC…',
+  several: 'Choisissez l’un de vos domaines : c’est la fin du nom.',
+  none: 'Ce jeton ne donne aucun domaine : créez-en un chez deSEC, puis donnez-le ici.',
+  unavailable: 'deSEC ne répond pas : tapez votre domaine, tel qu’il est dans votre liste chez deSEC.',
+}
+const zoneHint = computed(() => {
+  if (state.value === 'found' && !found.value.length) return 'none'
+  if (state.value === 'found' && found.value.length > 1 && !draft.value.zone) return 'several'
+  return state.value === 'idle' || state.value === 'found' ? 'typed' : state.value
+})
+/** The name given with a domain, as long as no other is typed. */
+let proposed = ''
+let lookedUp = ''
+let isPasted = false
+
+function pickZone(zone: string) {
+  draft.value.zone = zone
+  if (found.value.includes(zone) && (!draft.value.name || draft.value.name === proposed))
+    draft.value.name = proposed = `homebeat.${zone}`
+}
+
+async function lookUpWith(typed: string | null) {
+  lookedUp = typed ?? ''
+  problems.value = problems.value.filter(({ field }) => field !== 'token')
+  problems.value.push(...(await lookUp(typed)))
+  const zone = domainFor(draft.value.name, found.value)
+  if (zone && !draft.value.zone) pickZone(zone)
+}
+
+function lookUpTyped() {
+  const typed = token.value.trim()
+  if (draft.value.dns === 'desec' && typed && typed !== lookedUp) return lookUpWith(typed)
+}
+
+function typeToken() {
+  if (isPasted) lookUpTyped()
+  isPasted = false
+}
+
+function lookUpWithKept() {
+  const isDone = state.value === 'looking' || state.value === 'found'
+  if (keepsToken.value && !token.value && !isDone) return lookUpWith(null)
+}
+
+const { check, checking } = portCheckOf(() => {
+  const port = portOf(draft.value.port)
+  return saved.value?.on && port === saved.value.port ? undefined : port || undefined
+})
+watch(
+  () => draft.value.port,
+  () => (problems.value = problems.value.filter(({ field }) => field !== 'port')),
+)
+const portErrors = computed(() => {
+  const reason = check.value?.problem
+  return textsOf(reason ? [{ field: 'port', reason }] : problems.value, 'port')
+})
+const portHint = computed(() => {
+  if (checking.value) return 'Vérification du port…'
+  return check.value ? 'Ce port est libre sur la machine.' : ''
+})
+
 const overHttp = location.protocol === 'http:'
 
 async function save() {
+  cancel()
   const { dns, name, zone, port, staging, reach, publicPort } = draft.value
   const wrong = await store.saveSecure({
     dns,
@@ -85,31 +158,6 @@ async function act(action: () => Promise<unknown>) {
       <v-radio value="desec" label="deSEC" />
       <v-radio value="duckdns" label="DuckDNS" />
     </v-radio-group>
-    <v-text-field
-      v-model="draft.name"
-      label="Nom de homebeat"
-      hint="L’adresse à ouvrir, au complet."
-      persistent-hint
-      class="mb-4"
-      :placeholder="draft.dns === 'desec' ? 'homebeat.maison.example.org' : 'NOM.duckdns.org'"
-      autocapitalize="off"
-      autocomplete="off"
-      spellcheck="false"
-      :error-messages="textsOf(problems, 'name')"
-    />
-    <v-text-field
-      v-if="draft.dns === 'desec'"
-      v-model="draft.zone"
-      label="Domaine créé chez deSEC"
-      placeholder="maison.example.org"
-      hint="Tel qu’il est dans votre liste de domaines chez deSEC : c’est la fin du nom. Laissez vide si c’est le nom entier."
-      persistent-hint
-      class="mb-4"
-      autocapitalize="off"
-      autocomplete="off"
-      spellcheck="false"
-      :error-messages="textsOf(problems, 'zone')"
-    />
     <div v-if="settings.token_address" class="mb-4">
       <p v-for="text in textsOf(problems, 'token')" :key="text" class="text-error" role="alert">
         {{ text }}
@@ -136,14 +184,59 @@ async function act(action: () => Promise<unknown>) {
       persistent-hint
       class="mb-4"
       :error-messages="textsOf(problems, 'token')"
+      @paste="isPasted = true"
+      @update:model-value="typeToken"
+      @change="lookUpTyped"
+    />
+    <v-combobox
+      v-if="draft.dns === 'desec'"
+      :model-value="draft.zone"
+      :items="found"
+      :menu-icon="found.length ? undefined : ''"
+      :menu-props="{ contentClass: 'whole-titles' }"
+      :loading="state === 'looking'"
+      label="Domaine créé chez deSEC"
+      placeholder="maison.example.org"
+      :hint="ZONE_HINTS[zoneHint]"
+      persistent-hint
+      class="mb-4"
+      autocapitalize="off"
+      autocomplete="off"
+      spellcheck="false"
+      :error-messages="textsOf(problems, 'zone')"
+      @update:model-value="(zone) => pickZone(zone ?? '')"
+      @update:focused="(focused) => focused && lookUpWithKept()"
+    />
+    <v-text-field
+      v-model="draft.name"
+      label="Nom de homebeat"
+      hint="L’adresse à ouvrir, au complet."
+      persistent-hint
+      class="mb-4"
+      :placeholder="draft.dns === 'desec' ? 'homebeat.maison.example.org' : 'NOM.duckdns.org'"
+      autocapitalize="off"
+      autocomplete="off"
+      spellcheck="false"
+      :error-messages="textsOf(problems, 'name')"
     />
     <v-text-field
       v-model="draft.port"
       label="Port de l’accès sécurisé"
       type="number"
       inputmode="numeric"
-      :error-messages="textsOf(problems, 'port')"
+      :hint="portHint"
+      persistent-hint
+      class="mb-4"
+      :error-messages="portErrors"
     />
+    <v-btn
+      v-if="check?.free"
+      variant="tonal"
+      class="mb-4"
+      @click="draft.port = String(check.free)"
+    >
+      Prendre le port {{ check.free }}, qui est libre
+    </v-btn>
     <v-radio-group
       :model-value="draft.reach"
       label="D’où l’adresse s’ouvre"
@@ -174,7 +267,7 @@ async function act(action: () => Promise<unknown>) {
         label="Port ouvert sur la box"
         type="number"
         inputmode="numeric"
-        hint="Laissez vide si c’est aussi celui de l’accès sécurisé."
+        hint="Laissez vide si c’est aussi celui de l’accès sécurisé. homebeat demandera à la box de l’ouvrir."
         persistent-hint
         class="mb-4"
         :error-messages="textsOf(problems, 'public_port')"
@@ -187,7 +280,7 @@ async function act(action: () => Promise<unknown>) {
       @update:model-value="(staging) => (draft.staging = !!staging)"
     />
     <v-alert
-      v-if="moves || replaced || reachChanges || ruleChanges"
+      v-if="moves || replaced || reachChanges || (ruleChanges && !keepsRule)"
       type="warning"
       variant="tonal"
       class="mb-4"
@@ -198,9 +291,9 @@ async function act(action: () => Promise<unknown>) {
       </p>
       <p v-if="reachChanges">
         Les appareils qui connaissent déjà l’adresse peuvent mettre une heure à suivre.
-        {{ onInternet ? '' : 'Retirez aussi de la box la règle qui mène à homebeat.' }}
+        {{ onInternet || keepsRule ? '' : 'Retirez aussi de la box la règle qui mène à homebeat.' }}
       </p>
-      <p v-if="ruleChanges">
+      <p v-if="ruleChanges && !keepsRule">
         La règle de la box devra mener le port {{ openedPort }} au port {{ portOf(draft.port) }} de
         homebeat. D’ici là, l’adresse ne s’ouvrira plus, et la box ne se règle peut-être que de la
         maison.

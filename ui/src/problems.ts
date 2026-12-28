@@ -13,6 +13,7 @@ const TEXTS: Record<Field, Partial<Record<Reason, string>>> = {
     missing: 'Donnez le jeton de ce service.',
     invalid: 'Ce n’est pas un jeton : il est vide, ou a des caractères qu’aucun jeton n’a.',
     over_https: 'Le jeton ne se change que depuis l’adresse sécurisée.',
+    unknown: 'deSEC ne connaît pas ce jeton, ou ne le laisse pas lire vos domaines.',
   },
   port: {
     invalid: 'Un port va de 1 à 65535.',
