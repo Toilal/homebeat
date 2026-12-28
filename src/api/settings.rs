@@ -1,6 +1,6 @@
 //! The settings, which only the pages of homebeat may read and change.
 
-use std::net::IpAddr;
+use std::{net::IpAddr, sync::Arc};
 
 use axum::{
     Json,
@@ -14,7 +14,7 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 
 use super::{AppState, failure};
 use crate::{
-    control::Refused,
+    control::{Control, Refused},
     https::OverHttps,
     settings::{Dns, Problem, Secure, Token},
 };
@@ -90,7 +90,10 @@ async fn set_http_port(
     State(state): State<AppState>,
     Json(new): Json<NewHttpPort>,
 ) -> Response {
-    let changed = state.control.set_http_port(new.port).await;
+    let changed = change(&state, |control| async move {
+        control.set_http_port(new.port).await
+    })
+    .await;
     answer(changed, from, &state)
 }
 
@@ -113,7 +116,11 @@ async fn set_secure(
         port: new.port,
         staging: new.staging,
     };
-    let changed = state.control.set_secure(secure, from.over_https).await;
+    let over_https = from.over_https;
+    let changed = change(&state, |control| async move {
+        control.set_secure(secure, over_https).await
+    })
+    .await;
     answer(changed, from, &state)
 }
 
@@ -122,7 +129,11 @@ async fn set_secure(
     (status = OK, description = "Its port closes", body = Settings),
 ))]
 async fn turn_secure_off(from: OwnPage, State(state): State<AppState>) -> Response {
-    let changed = state.control.turn_secure_off().await;
+    let changed = change(
+        &state,
+        |control| async move { control.turn_secure_off().await },
+    )
+    .await;
     answer(changed, from, &state)
 }
 
@@ -132,8 +143,24 @@ async fn turn_secure_off(from: OwnPage, State(state): State<AppState>) -> Respon
     (status = CONFLICT, description = "The secure access is on"),
 ))]
 async fn forget_token(from: OwnPage, State(state): State<AppState>) -> Response {
-    let changed = state.control.forget_token().await;
+    let changed = change(
+        &state,
+        |control| async move { control.forget_token().await },
+    )
+    .await;
     answer(changed, from, &state)
+}
+
+/// Goes on to its end even when the page that asked for it goes away: what is saved is applied.
+async fn change<F, C>(state: &AppState, change: F) -> Result<(), Refused>
+where
+    F: FnOnce(Arc<Control>) -> C,
+    C: Future<Output = Result<(), Refused>> + Send + 'static,
+{
+    let changing = tokio::spawn(change(state.control.clone()));
+    changing
+        .await
+        .unwrap_or_else(|error| Err(Refused::Failed(error.to_string())))
 }
 
 fn answer(changed: Result<(), Refused>, from: OwnPage, state: &AppState) -> Response {
@@ -222,8 +249,6 @@ fn is_of_the_home(name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use axum::{
         Router,
         body::{Body, to_bytes},
@@ -234,7 +259,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        control::{Control, tests::free_port},
+        control::tests::free_port,
         home::{Home, now, tests::home},
         https::Https,
         web,
