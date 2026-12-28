@@ -1041,3 +1041,53 @@ test('what the box answers is told, with the rule to set when it has to be', asy
   await flushPromises()
   expect(secure().text()).toContain('n’a pas pu refermer le port 443 de la box')
 })
+
+test('what is looked up at deSEC is not for another service', async () => {
+  let answer = (_: [number, unknown]) => {}
+  service.domains = () => new Promise((resolve) => (answer = resolve))
+  await open('/parametres')
+  for (const late of [[422, [{ field: 'token', reason: 'unknown' }]], [200, ['example.org']]] as const) {
+    await pick('deSEC')
+    await typeToken(`s3cret-${late[0]}`)
+    await pick('DuckDNS')
+    answer([...late])
+    await flushPromises()
+    expect(secure().text()).not.toContain('deSEC ne connaît pas ce jeton')
+    expect(field(NAME).element.value).toBe('')
+  }
+  service.domains = () => [200, ['example.org']]
+  await typeToken('typed-first')
+  await pick('deSEC')
+  expect(service.tokens.at(-1)).toBe('typed-first')
+  expect(typedIn()).toEqual(['example.org', 'homebeat.example.org'])
+  await pick('DuckDNS')
+  expect(field(NAME).element.value).toBe('')
+})
+
+test('a token is looked up again once deSEC answers', async () => {
+  service.domains = () => [502, null]
+  await open('/parametres')
+  await typeToken('s3cret')
+  service.domains = () => [200, ['example.org']]
+  await field(DOMAIN).trigger('focus')
+  await flushPromises()
+  expect(service.tokens).toEqual(['s3cret', 's3cret'])
+  expect(typedIn()).toEqual(['example.org', 'homebeat.example.org'])
+})
+
+test('what one token gave goes with it', async () => {
+  service.domains = (token) => [200, token === 'c' ? ['c.example', 'd.example'] : [`${token}.example`]]
+  await open('/parametres')
+  await typeToken('a')
+  await typeToken('b')
+  expect(typedIn()).toEqual(['b.example', 'homebeat.b.example'])
+  await typeToken('c')
+  expect(typedIn()).toEqual(['', ''])
+  await typeToken('b')
+  const saved = { ...filledIn, name: 'homebeat.b.example', zone: 'b.example' }
+  service.settings = { http_port: 8080, has_password: false, secure: saved }
+  service.answer = () => [200, service.settings]
+  await click('Activer')
+  await typeToken('a')
+  expect(typedIn()).toEqual(['b.example', 'homebeat.b.example'])
+})
