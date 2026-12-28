@@ -417,6 +417,10 @@ async fn follow_address(
 ) {
     let mut published = None;
     let mut failures = 0;
+    let leads_to = |address: Option<Ipv4Addr>| {
+        let address = address.map(|address| address.to_string());
+        status.internet(|internet| internet.public_address = address);
+    };
     loop {
         let local = address().map_err(|error| Error::new(format!("no network: {error}")));
         let found = match reach {
@@ -430,24 +434,23 @@ async fn follow_address(
         let wait = match found {
             Ok(address) if published == Some(address) => {
                 failures = 0;
+                leads_to(Some(address));
                 status.succeeded(Step::Address);
                 services.address
             }
             Ok(address) => match dns.publish_address(address).await {
                 Ok(()) => {
                     published = Some(address);
-                    status.internet(|internet| {
-                        internet.public_address = Some(address.to_string());
-                    });
                     failures = 0;
+                    leads_to(Some(address));
                     status.succeeded(Step::Address);
                     services.address
                 }
                 Err(error) => {
                     // The service may have taken it, and not have been able to say so.
                     published = None;
-                    status.internet(|internet| internet.public_address = None);
                     failures += 1;
+                    leads_to(None);
                     let wait = services.retry(failures, &error);
                     status.failed(Step::Address, &error, wait);
                     wait
@@ -458,6 +461,7 @@ async fn follow_address(
                 // the address changes.
                 failures = if error.is_refusal { failures + 1 } else { 0 };
                 let wait = services.retry(failures, &error);
+                leads_to(None);
                 status.failed(Step::Address, &error, wait);
                 wait
             }
