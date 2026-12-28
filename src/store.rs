@@ -62,6 +62,10 @@ impl Store {
 
     fn migrate(mut connection: Connection) -> std::result::Result<Self, String> {
         let error = |error: rusqlite::Error| error.to_string();
+        // A token that is forgotten is not to be found in the file.
+        connection
+            .pragma_update_and_check(None, "secure_delete", true, |_| Ok(()))
+            .map_err(error)?;
         let version: i64 = connection
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .map_err(error)?;
@@ -278,6 +282,31 @@ mod tests {
         let mut store = Store::open(&old).unwrap();
         assert_eq!(mode(&old), 0o600);
         store.save_settings(&Settings::default()).unwrap();
+    }
+
+    #[test]
+    fn a_token_that_is_forgotten_is_no_longer_in_the_file() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("homebeat.db");
+        let mut store = Store::open(&file).unwrap();
+        let secret = "s3cret".repeat(6);
+        let holds = || {
+            let bytes = std::fs::read(&file).unwrap();
+            bytes.windows(12).any(|part| part == b"s3crets3cret")
+        };
+        for (name, token) in [
+            ("a.example.org", Some(secret.as_str())),
+            ("a-longer-name.example.org", Some(secret.as_str())),
+            ("b.example.org", Some(secret.as_str())),
+            ("b.example.org", None),
+        ] {
+            let settings = Settings {
+                secure: Some(secure(Dns::Desec, name, None, token)),
+                ..Settings::default()
+            };
+            store.save_settings(&settings).unwrap();
+            assert_eq!(holds(), token.is_some());
+        }
     }
 
     #[test]
