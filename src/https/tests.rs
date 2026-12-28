@@ -929,6 +929,29 @@ async fn from_the_internet_the_name_leads_to_the_box_and_follows_it() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_refused_token_is_tried_less_and_less_from_the_internet_too() {
+    let fake = Fake::start().await;
+    fake.dns_refuses.store(true, Ordering::SeqCst);
+    let folder = tempfile::tempdir().unwrap();
+    let config = settings::Https {
+        reach: Reach::Internet,
+        ..config(DUCKDNS)
+    };
+    let short = Duration::from_millis(1);
+    let services = Services {
+        retries: [short, short, short, 60 * MINUTE],
+        ..fake.services()
+    };
+    let running = run_on(&fake, services, &config, &folder.path().join("https"));
+    let waits = |https: &Https| {
+        let mut failures = https.failures.iter();
+        failures.any(|f| f.step == Step::Address && f.retry > now() + 1000)
+    };
+    running.until("waiting longer", waits).await;
+    running.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn from_the_internet_the_password_is_asked() {
     let fake = Fake::start().await;
     let folder = tempfile::tempdir().unwrap();

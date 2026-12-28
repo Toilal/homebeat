@@ -163,13 +163,15 @@ impl Dns {
         if status.is_success() && body.starts_with(b"OK") {
             return Ok(body);
         }
-        let refusal = if status.is_success() {
+        let is_refusal = status.is_success();
+        let refusal = if is_refusal {
             format!("DuckDNS refuses the token, or the name {domain}")
         } else {
             format!("DuckDNS answers {status}")
         };
         Err(Error {
             retry_after: retry_after(&headers),
+            is_refusal,
             ..Error::new(refusal)
         })
     }
