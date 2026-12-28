@@ -198,7 +198,7 @@ fn check(home: &Home, typed: &str) -> Result<String, Refused> {
 #[cfg(test)]
 pub mod tests {
     use super::*;
-    use crate::{home::tests::home, settings::Settings};
+    use crate::{Store, home::tests::home, settings::Settings};
 
     pub const PASSWORD: &str = "correct horse battery";
 
@@ -256,6 +256,23 @@ pub mod tests {
         assert!(access.home.last_use(Key::of(&first)).is_some());
         with_password(&access.home);
         assert!(access.home.last_use(Key::of(&first)).is_none());
+    }
+
+    #[tokio::test]
+    async fn neither_the_password_nor_what_a_device_holds_is_in_the_file() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("homebeat.db");
+        let home = Arc::new(Home::new(Store::open(&file).unwrap()).unwrap());
+        with_password(&home);
+        let held = Access::new(home.clone())
+            .sign_in(PASSWORD.to_owned())
+            .await
+            .unwrap();
+        let bytes = std::fs::read(&file).unwrap();
+        let holds = |part: &[u8]| bytes.windows(part.len()).any(|found| found == part);
+        assert!(holds(&Key::of(&held).0), "the device is not in the file");
+        assert!(!holds(PASSWORD.as_bytes()));
+        assert!(!holds(held.as_bytes()));
     }
 
     #[tokio::test]
