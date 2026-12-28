@@ -300,7 +300,15 @@ fn run(fake: &Arc<FakeBox>, settings: Option<Https>) -> Running {
 }
 
 fn run_on(network: Network, fake: &Arc<FakeBox>, settings: Option<Https>) -> Running {
-    let home = Arc::new(home());
+    run_in(Arc::new(home()), network, fake, settings)
+}
+
+fn run_in(
+    home: Arc<Home>,
+    network: Network,
+    fake: &Arc<FakeBox>,
+    settings: Option<Https>,
+) -> Running {
     let (sender, receiver) = watch::channel(settings);
     let task = tokio::spawn(follow_on(network, receiver, home.clone()));
     Running {
@@ -328,6 +336,16 @@ impl Running {
     async fn stop(self) {
         self.home.close();
         self.task.await.unwrap();
+    }
+
+    /// With the same data.
+    async fn restart(self, settings: Option<Https>) -> Self {
+        let rules = self.home.box_rules().unwrap();
+        let fake = self.fake.clone();
+        self.stop().await;
+        let home = Arc::new(home());
+        home.save_box_rules(&rules).unwrap();
+        run_in(home, fake.network(), &fake, settings)
     }
 }
 
@@ -632,4 +650,30 @@ fn the_gateway_is_the_one_of_the_best_default_route() {
         Some(Ipv4Addr::new(192, 0, 2, 1))
     );
     assert_eq!(gateway_in(head), None);
+}
+
+#[tokio::test]
+async fn the_rules_set_are_known_after_a_restart() {
+    let fake = FakeBox::start().await;
+    fake.has_leases.store(false, Ordering::SeqCst);
+    fake.keeps_descriptions.store(false, Ordering::SeqCst);
+    let bare = [entry("192.0.2.7", "", 0)];
+    let running = run(&fake, wanted(Reach::Internet, 443));
+    running.until(Some(RuleState::Set), &bare).await;
+    sleep(Duration::from_millis(200)).await;
+    assert_eq!(running.home.box_rules().unwrap().len(), 1);
+
+    let running = running.restart(wanted(Reach::Internet, 443)).await;
+    running.until(Some(RuleState::Set), &bare).await;
+    fake.speaks_upnp.store(false, Ordering::SeqCst);
+    running.settings.send_replace(None);
+    running.until(None, &bare).await;
+    let running = running.restart(None).await;
+    sleep(Duration::from_millis(500)).await;
+    assert_eq!(fake.entries(), bare);
+    fake.speaks_upnp.store(true, Ordering::SeqCst);
+    running.until(None, &[]).await;
+    sleep(Duration::from_millis(100)).await;
+    assert_eq!(running.home.box_rules(), Ok(Vec::new()));
+    running.stop().await;
 }
