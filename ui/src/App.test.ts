@@ -437,6 +437,18 @@ test('another port behind the box asks for another rule', async () => {
   expect(secure().text()).toContain('devra mener le port 444 au port 8443')
 })
 
+test('a token to change where the name does not open has another way', async () => {
+  const token_address = 'https://home.example.org:8443'
+  const asked = { http_port: 8080, has_password: true, token_address }
+  service.settings = { ...asked, secure: filledIn }
+  await open('/parametres')
+  expect(secure().text()).not.toContain('ne s’ouvre pas de la maison')
+  service.settings = { ...asked, secure: { ...filledIn, reach: 'internet' } }
+  tellChange()
+  await flushPromises()
+  expect(secure().text()).toContain('Si elle ne s’ouvre pas de la maison')
+})
+
 test('from the internet, the simple address is the one of the machine', async () => {
   service.https = {
     address: `https://${location.hostname}`,
