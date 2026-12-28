@@ -9,14 +9,16 @@ import { useSettingsStore } from '../stores/settings'
 const props = defineProps<{ settings: Settings }>()
 
 const store = useSettingsStore()
-const draft = draftOf(() => ({ port: String(props.settings.http_port) }))
+const { draft, settle } = draftOf(() => ({ port: String(props.settings.http_port) }))
 const problems = ref<Problem[]>([])
 const moves = computed(
   () => !props.settings.forced_port && portOf(draft.value.port) !== props.settings.http_port,
 )
 
 async function save() {
-  problems.value = (await store.saveHttpPort(portOf(draft.value.port))) ?? []
+  const wrong = await store.saveHttpPort(portOf(draft.value.port))
+  problems.value = wrong ?? []
+  if (!wrong) await settle()
 }
 </script>
 

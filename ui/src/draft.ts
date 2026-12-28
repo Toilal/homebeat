@@ -1,13 +1,21 @@
-import { ref, watch, type Ref } from 'vue'
+import { nextTick, ref, watch, type Ref } from 'vue'
 
 /** What is typed in a form. It follows what is saved until something else is typed. */
 export function draftOf<T extends object>(saved: () => T) {
   const draft = ref(saved()) as Ref<T>
   let before = JSON.stringify(draft.value)
-  watch(saved, (now) => {
-    const untouched = JSON.stringify(draft.value) === before
+  const follow = (now: T) => {
     before = JSON.stringify(now)
-    if (untouched) draft.value = now
+    draft.value = now
+  }
+  watch(saved, (now) => {
+    if (JSON.stringify(draft.value) === before) follow(now)
+    else before = JSON.stringify(now)
   })
-  return draft
+  /** Once saved, what was typed is as the service has tidied it. */
+  async function settle() {
+    await nextTick()
+    follow(saved())
+  }
+  return { draft, settle }
 }
