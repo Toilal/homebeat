@@ -9,12 +9,13 @@ use rusqlite::{Connection, OptionalExtension, Result, Row, types::Type};
 use serde::de::DeserializeOwned;
 
 use crate::{
+    access::Key,
     device::{Category, Device, Kind},
     settings::Settings,
 };
 
 /// Each one takes the schema to the next version. Never change one that was released.
-const MIGRATIONS: [&str; 2] = [
+const MIGRATIONS: [&str; 3] = [
     "
     CREATE TABLE device (
         id TEXT PRIMARY KEY,
@@ -34,10 +35,18 @@ const MIGRATIONS: [&str; 2] = [
         value TEXT NOT NULL
     ) STRICT;
 ",
+    "
+    CREATE TABLE session (
+        key BLOB PRIMARY KEY,
+        -- Seconds since 1970
+        last_use INTEGER NOT NULL
+    ) STRICT;
+",
 ];
 
 const HTTP_PORT: &str = "http_port";
 const SECURE: &str = "secure";
+const PASSWORD: &str = "password";
 
 const VERSION: i64 = MIGRATIONS.len().cast_signed() as i64;
 
@@ -135,6 +144,7 @@ impl Store {
         Ok(Settings {
             http_port: self.setting(HTTP_PORT)?.unwrap_or(default.http_port),
             secure: self.setting(SECURE)?.flatten(),
+            password: self.setting(PASSWORD)?.flatten(),
         })
     }
 
@@ -153,10 +163,16 @@ impl Store {
             .map_err(|_| format!("the setting {name} cannot be read"))
     }
 
-    pub fn save_settings(&mut self, settings: &Settings) -> std::result::Result<(), String> {
+    /// With `sign_out`, no device stays signed in.
+    pub fn save_settings(
+        &mut self,
+        settings: &Settings,
+        sign_out: bool,
+    ) -> std::result::Result<(), String> {
         let values = [
             (HTTP_PORT, serde_json::to_string(&settings.http_port)),
             (SECURE, serde_json::to_string(&settings.secure)),
+            (PASSWORD, serde_json::to_string(&settings.password)),
         ];
         let error = |error: rusqlite::Error| error.to_string();
         let transaction = self.connection.transaction().map_err(error)?;
@@ -169,7 +185,35 @@ impl Store {
                 )
                 .map_err(error)?;
         }
+        if sign_out {
+            transaction
+                .execute("DELETE FROM session", [])
+                .map_err(error)?;
+        }
         transaction.commit().map_err(error)
+    }
+
+    /// The devices signed in, and when each was last used.
+    pub fn sessions(&self) -> Result<Vec<(Key, i64)>> {
+        self.connection
+            .prepare("SELECT key, last_use FROM session")?
+            .query_map([], |row| Ok((Key(row.get(0)?), row.get(1)?)))?
+            .collect()
+    }
+
+    pub fn save_session(&self, key: Key, last_use: i64) -> Result<()> {
+        self.connection
+            .execute(
+                "INSERT OR REPLACE INTO session (key, last_use) VALUES (?1, ?2)",
+                (key.0, last_use),
+            )
+            .map(drop)
+    }
+
+    pub fn remove_session(&self, key: Key) -> Result<()> {
+        self.connection
+            .execute("DELETE FROM session WHERE key = ?1", [key.0])
+            .map(drop)
     }
 
     pub fn remove(&mut self, id: &str) -> Result<()> {
@@ -201,7 +245,10 @@ fn named<T>(row: &Row, index: usize, parse: impl Fn(&str) -> Option<T>) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::settings::{Dns, tests::secure};
+    use crate::{
+        access::Password,
+        settings::{Dns, tests::secure},
+    };
 
     fn device() -> Device {
         Device {
@@ -245,10 +292,11 @@ mod tests {
         let settings = Settings {
             http_port: 81,
             secure: Some(secure(Dns::Desec, "home.example.org", None, Some("t"))),
+            password: Some(Password::new("correct horse battery").unwrap()),
         };
-        store.save_settings(&settings).unwrap();
+        store.save_settings(&settings, false).unwrap();
         assert_eq!(store.settings(), Ok(settings));
-        store.save_settings(&Settings::default()).unwrap();
+        store.save_settings(&Settings::default(), false).unwrap();
         assert_eq!(store.settings(), Ok(Settings::default()));
     }
 
@@ -281,7 +329,7 @@ mod tests {
         std::fs::set_permissions(&old, Permissions::from_mode(0o644)).unwrap();
         let mut store = Store::open(&old).unwrap();
         assert_eq!(mode(&old), 0o600);
-        store.save_settings(&Settings::default()).unwrap();
+        store.save_settings(&Settings::default(), false).unwrap();
     }
 
     #[test]
@@ -304,7 +352,7 @@ mod tests {
                 secure: Some(secure(Dns::Desec, name, None, token)),
                 ..Settings::default()
             };
-            store.save_settings(&settings).unwrap();
+            store.save_settings(&settings, false).unwrap();
             assert_eq!(holds(), token.is_some());
         }
         // A shorter value leaves most of the one before it as it was.
@@ -312,9 +360,21 @@ mod tests {
             secure: Some(secure(Dns::Desec, "a.example.org", None, Some(&secret))),
             ..Settings::default()
         };
-        store.save_settings(&settings).unwrap();
-        store.save_settings(&Settings::default()).unwrap();
+        store.save_settings(&settings, false).unwrap();
+        store.save_settings(&Settings::default(), false).unwrap();
         assert!(!holds());
+    }
+
+    #[test]
+    fn a_secure_access_saved_before_it_could_be_on_the_internet_stays_at_home() {
+        let store = Store::in_memory();
+        let before = r#"{"on":true,"dns":"desec","name":"home.example.org","zone":null,
+            "token":"t","port":8443,"staging":false}"#;
+        let insert = "INSERT INTO setting (name, value) VALUES ('secure', ?1)";
+        store.connection.execute(insert, [before]).unwrap();
+        let settings = store.settings().unwrap();
+        let expected = secure(Dns::Desec, "home.example.org", None, Some("t"));
+        assert_eq!((settings.secure, settings.password), (Some(expected), None));
     }
 
     #[test]

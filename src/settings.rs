@@ -8,12 +8,16 @@ use std::{
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+use crate::access::Password;
+
 /// Everything that is set, as kept.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub http_port: u16,
     /// None as long as it was never filled in
     pub secure: Option<Secure>,
+    /// Asked to those who come from the internet
+    pub password: Option<Password>,
 }
 
 impl Default for Settings {
@@ -21,6 +25,7 @@ impl Default for Settings {
         Self {
             http_port: 8080,
             secure: None,
+            password: None,
         }
     }
 }
@@ -36,6 +41,22 @@ pub struct Secure {
     pub token: Option<Token>,
     pub port: u16,
     pub staging: bool,
+    #[serde(default)]
+    pub reach: Reach,
+    /// The port of the box that leads to `port`, when it is another one
+    #[serde(default)]
+    pub public_port: Option<u16>,
+}
+
+/// Where the secure access works from
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Reach {
+    /// The local network only
+    #[default]
+    Home,
+    /// Anywhere, through the box
+    Internet,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize, ToSchema)]
@@ -53,6 +74,9 @@ pub struct Https {
     pub service: DnsService,
     pub token: Token,
     pub staging: bool,
+    pub reach: Reach,
+    /// The one the address is opened with
+    pub public_port: u16,
 }
 
 /// The service that holds the name, and what the name is there.
@@ -104,6 +128,8 @@ pub enum Field {
     Zone,
     Token,
     Port,
+    PublicPort,
+    Password,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, ToSchema)]
@@ -156,6 +182,9 @@ impl Secure {
         if self.port == 0 {
             problems.push(Field::Port.is(Reason::Invalid));
         }
+        if self.public_port == Some(0) {
+            problems.push(Field::PublicPort.is(Reason::Invalid));
+        }
         match (service, token) {
             (Ok(service), Ok(token)) if problems.is_empty() => Ok(Https {
                 listen: everywhere(self.port),
@@ -163,6 +192,11 @@ impl Secure {
                 service,
                 token,
                 staging: self.staging,
+                reach: self.reach,
+                public_port: match self.reach {
+                    Reach::Home => self.port,
+                    Reach::Internet => self.public_port.unwrap_or(self.port),
+                },
             }),
             _ => Err(problems),
         }
@@ -242,6 +276,8 @@ pub mod tests {
             token: token.map(Token::new),
             port: 8443,
             staging: false,
+            reach: Reach::Home,
+            public_port: None,
         }
         .tidy()
     }

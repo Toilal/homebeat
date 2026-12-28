@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, onMounted, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useTheme } from 'vuetify'
 
+import { signOut } from '../api/generated'
 import HttpAddress from '../components/HttpAddress.vue'
 import SecureAccess from '../components/SecureAccess.vue'
 import { retryWhile } from '../retry'
@@ -17,6 +18,17 @@ retryWhile(
   computed(() => settings.unreachable),
   settings.load,
 )
+const signingOutFailed = ref(false)
+async function leave() {
+  signingOutFailed.value = false
+  try {
+    await signOut()
+  } catch {
+    signingOutFailed.value = true
+  }
+  await status.load()
+}
+
 const theme = useTheme()
 const chosen = computed({
   get: () => (theme.isSystem.value ? 'system' : theme.name.value) as Theme,
@@ -64,4 +76,14 @@ const chosen = computed({
     class="mt-6"
   />
   <HttpAddress v-if="settings.settings" :settings="settings.settings" class="mt-6" />
+  <v-card v-if="status.status?.signed_in" border flat class="mt-6">
+    <v-card-text>
+      <h2 class="text-title-medium mb-2">Cet appareil</h2>
+      <p class="mb-4">Il est connecté, et le reste tant qu’il sert au moins tous les 90 jours.</p>
+      <v-alert v-if="signingOutFailed" type="error" variant="tonal" class="mb-4">
+        Il n’a pas pu être déconnecté.
+      </v-alert>
+      <v-btn variant="tonal" @click="leave">Se déconnecter</v-btn>
+    </v-card-text>
+  </v-card>
 </template>

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 
-import type { Dns, Problem, Settings } from '../api/generated'
+import type { Dns, Problem, Reach, Settings } from '../api/generated'
 import { draftOf } from '../draft'
 import { portOf, textsOf } from '../problems'
 import { useSettingsStore } from '../stores/settings'
@@ -16,22 +16,33 @@ const { draft, settle } = draftOf(() => ({
   zone: saved.value?.zone ?? '',
   port: String(saved.value?.port ?? 8443),
   staging: saved.value?.staging ?? false,
+  reach: saved.value?.reach ?? ('home' as Reach),
+  publicPort: String(saved.value?.public_port ?? ''),
 }))
 const token = ref('')
+const password = ref('')
 const problems = ref<Problem[]>([])
 
 const keepsToken = computed(() => saved.value?.has_token && saved.value.dns === draft.value.dns)
 const renamed = computed(() => draft.value.name.trim().toLowerCase() !== saved.value?.name)
-const moves = computed(
-  () => saved.value?.on && (renamed.value || portOf(draft.value.port) !== saved.value.port),
+const onInternet = computed(() => draft.value.reach === 'internet')
+const openedPort = computed(() =>
+  portOf((onInternet.value && draft.value.publicPort) || draft.value.port),
 )
+const savedPort = computed(
+  () => (saved.value?.reach === 'internet' && saved.value.public_port) || saved.value?.port,
+)
+const moves = computed(
+  () => saved.value?.on && (renamed.value || openedPort.value !== savedPort.value),
+)
+const reachChanges = computed(() => saved.value?.on && draft.value.reach !== saved.value.reach)
 const replaced = computed(
   () => saved.value?.on && (renamed.value || draft.value.staging !== saved.value.staging),
 )
 const overHttp = location.protocol === 'http:'
 
 async function save() {
-  const { dns, name, zone, port, staging } = draft.value
+  const { dns, name, zone, port, staging, reach, publicPort } = draft.value
   const wrong = await store.saveSecure({
     dns,
     name,
@@ -39,10 +50,13 @@ async function save() {
     token: (!props.settings.token_address && token.value) || null,
     port: portOf(port),
     staging,
+    reach,
+    public_port: onInternet.value && publicPort ? portOf(publicPort) : null,
+    password: (onInternet.value && password.value) || null,
   })
   problems.value = wrong ?? []
   if (wrong) return
-  token.value = ''
+  token.value = password.value = ''
   await settle()
 }
 
@@ -120,16 +134,56 @@ async function act(action: () => Promise<unknown>) {
       inputmode="numeric"
       :error-messages="textsOf(problems, 'port')"
     />
+    <v-radio-group
+      :model-value="draft.reach"
+      label="D’où l’adresse s’ouvre"
+      color="primary"
+      @update:model-value="(reach) => reach && (draft.reach = reach)"
+    >
+      <v-radio value="home" label="De la maison seulement" />
+      <v-radio value="internet" label="D’internet aussi, avec un mot de passe" />
+    </v-radio-group>
+    <template v-if="onInternet">
+      <v-text-field
+        v-model="password"
+        label="Mot de passe de la maison"
+        type="password"
+        autocomplete="new-password"
+        :hint="
+          (settings.has_password
+            ? 'Enregistré : laissez vide pour le garder. Un autre déconnecte tous les appareils.'
+            : 'Au moins 12 caractères.') +
+          (overHttp ? ' Il passera en clair sur le réseau de la maison.' : '')
+        "
+        persistent-hint
+        class="mb-4"
+        :error-messages="textsOf(problems, 'password')"
+      />
+      <v-text-field
+        v-model="draft.publicPort"
+        label="Port ouvert sur la box"
+        type="number"
+        inputmode="numeric"
+        hint="Laissez vide si c’est aussi celui de l’accès sécurisé."
+        persistent-hint
+        class="mb-4"
+        :error-messages="textsOf(problems, 'public_port')"
+      />
+    </template>
     <v-checkbox
       :model-value="draft.staging"
       label="Certificats de test, que les navigateurs refusent"
       color="primary"
       @update:model-value="(staging) => (draft.staging = !!staging)"
     />
-    <v-alert v-if="moves || replaced" type="warning" variant="tonal" class="mb-4">
+    <v-alert v-if="moves || replaced || reachChanges" type="warning" variant="tonal" class="mb-4">
       <p v-if="moves">
         L’adresse va changer : les applications installées, les favoris et les codes scannés
         garderont l’ancienne.
+      </p>
+      <p v-if="reachChanges">
+        Les appareils qui connaissent déjà l’adresse peuvent mettre une heure à suivre.
+        {{ onInternet ? '' : 'Retirez aussi de la box la règle qui mène à homebeat.' }}
       </p>
       <p v-if="replaced">
         Un autre certificat remplacera l’actuel.

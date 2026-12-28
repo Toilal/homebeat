@@ -103,6 +103,52 @@
         }
       }
     },
+    "/api/session": {
+      "post": {
+        "summary": "Signs this device in with the password of the home",
+        "operationId": "sign_in",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SignIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "It is signed in"
+          },
+          "401": {
+            "description": "The password is wrong"
+          },
+          "409": {
+            "description": "No password is asked here"
+          },
+          "429": {
+            "description": "It was wrong too many times",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Wait"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Signs this device out",
+        "operationId": "sign_out",
+        "responses": {
+          "204": {
+            "description": "The password is asked again on it"
+          }
+        }
+      }
+    },
     "/api/settings": {
       "get": {
         "summary": "The settings, without the secrets",
@@ -372,7 +418,9 @@
           "name",
           "zone",
           "token",
-          "port"
+          "port",
+          "public_port",
+          "password"
         ]
       },
       "Https": {
@@ -402,6 +450,52 @@
             "items": {
               "$ref": "#/components/schemas/Failure"
             }
+          },
+          "internet": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Internet",
+                "description": "None when it works at home only"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "Internet": {
+        "type": "object",
+        "description": "What makes the address work from the internet",
+        "required": [
+          "public_port",
+          "local_port"
+        ],
+        "properties": {
+          "local_address": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Where the box has to lead that port"
+          },
+          "local_port": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "public_address": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The one of the box, once the name leads to it"
+          },
+          "public_port": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The port to open on the box",
+            "minimum": 0
           }
         }
       },
@@ -447,7 +541,8 @@
           "dns",
           "name",
           "port",
-          "staging"
+          "staging",
+          "reach"
         ],
         "properties": {
           "dns": {
@@ -457,10 +552,29 @@
             "type": "string",
             "description": "The name to open homebeat with"
           },
+          "password": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Asked to those who come from the internet; without it, the one kept is used"
+          },
           "port": {
             "type": "integer",
             "format": "int32",
             "minimum": 0
+          },
+          "public_port": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The port of the box that leads to `port`, when it is another one",
+            "minimum": 0
+          },
+          "reach": {
+            "$ref": "#/components/schemas/Reach"
           },
           "staging": {
             "type": "boolean",
@@ -498,6 +612,14 @@
           }
         }
       },
+      "Reach": {
+        "type": "string",
+        "description": "Where the secure access works from",
+        "enum": [
+          "home",
+          "internet"
+        ]
+      },
       "Reason": {
         "type": "string",
         "enum": [
@@ -520,7 +642,8 @@
           "name",
           "has_token",
           "port",
-          "staging"
+          "staging",
+          "reach"
         ],
         "properties": {
           "dns": {
@@ -541,6 +664,17 @@
             "format": "int32",
             "minimum": 0
           },
+          "public_port": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "reach": {
+            "$ref": "#/components/schemas/Reach"
+          },
           "staging": {
             "type": "boolean"
           },
@@ -556,7 +690,8 @@
         "type": "object",
         "description": "What is set",
         "required": [
-          "http_port"
+          "http_port",
+          "has_password"
         ],
         "properties": {
           "forced_port": {
@@ -567,6 +702,10 @@
             "format": "int32",
             "description": "The `http` port of this run, when the command that started homebeat gives it",
             "minimum": 0
+          },
+          "has_password": {
+            "type": "boolean",
+            "description": "The password itself is never told"
           },
           "http_port": {
             "type": "integer",
@@ -593,12 +732,24 @@
           }
         }
       },
+      "SignIn": {
+        "type": "object",
+        "required": [
+          "password"
+        ],
+        "properties": {
+          "password": {
+            "type": "string"
+          }
+        }
+      },
       "Status": {
         "type": "object",
         "required": [
           "version",
           "uptime_seconds",
-          "discovery"
+          "discovery",
+          "signed_in"
         ],
         "properties": {
           "discovery": {
@@ -614,6 +765,10 @@
                 "type": "null"
               }
             ]
+          },
+          "signed_in": {
+            "type": "boolean",
+            "description": "Whether this device is signed in, and can sign out"
           },
           "uptime_seconds": {
             "type": "integer",
@@ -632,6 +787,20 @@
           "certificate",
           "listen"
         ]
+      },
+      "Wait": {
+        "type": "object",
+        "description": "Too many wrong passwords",
+        "required": [
+          "retry"
+        ],
+        "properties": {
+          "retry": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When another is looked at, in seconds since 1970"
+          }
+        }
       }
     }
   }

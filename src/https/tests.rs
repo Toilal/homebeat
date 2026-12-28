@@ -29,7 +29,13 @@ use tokio_rustls::{TlsConnector, client::TlsStream};
 use x509_parser::parse_x509_certificate;
 
 use super::*;
-use crate::{control::Control, home::tests::home, settings::tests::secure, web};
+use crate::{
+    access::tests::{PASSWORD, with_password},
+    control::Control,
+    home::tests::home,
+    settings::tests::secure,
+    web,
+};
 
 const DAY: i64 = 24 * 3600;
 const TOKEN: &str = "s3cret-token";
@@ -59,6 +65,8 @@ struct Fake {
     suggested: AtomicI64,
     /// Where homebeat is on the network
     address: Mutex<Option<Ipv4Addr>>,
+    /// What the services see of where it is
+    seen: Mutex<&'static str>,
     accounts: AtomicUsize,
     /// The kind of refusal the orders get, those of a new account excepted
     order_refusal: Mutex<Option<&'static str>>,
@@ -86,6 +94,7 @@ impl Fake {
             acme_refuses: AtomicBool::new(false),
             suggested: AtomicI64::new(i64::from(u32::MAX)),
             address: Mutex::new(Some(Ipv4Addr::new(192, 0, 2, 7))),
+            seen: Mutex::new("203.0.113.1"),
             accounts: AtomicUsize::new(0),
             order_refusal: Mutex::default(),
             in_the_way: Mutex::default(),
@@ -102,6 +111,7 @@ impl Fake {
             letsencrypt: format!("{}/directory", self.url),
             desec: self.url.clone(),
             duckdns: self.url.clone(),
+            seen: format!("{}/seen", self.url),
             settling: Duration::ZERO,
             retries: [short; 4],
             certificate: short,
@@ -233,6 +243,10 @@ async fn answer(State(fake): State<Arc<Fake>>, request: Request) -> Response {
             if query.contains("&txt=") {
                 *challenge = (!query.contains("&clear=true")).then(|| query.to_owned());
             }
+            if query.contains("&verbose=true") {
+                let seen = fake.seen.lock().unwrap();
+                return format!("OK\n{seen}\n\nUPDATED").into_response();
+            }
             return "OK".into_response();
         }
         assert_eq!(head.method, Method::PATCH);
@@ -248,6 +262,9 @@ async fn answer(State(fake): State<Arc<Fake>>, request: Request) -> Response {
             *challenge = record["records"][0].as_str().map(str::to_owned);
         }
         return StatusCode::OK.into_response();
+    }
+    if path == "/seen" {
+        return fake.seen.lock().unwrap().into_response();
     }
     let url = &fake.url;
     let nonce = [("replay-nonce", "nonce")];
@@ -294,7 +311,11 @@ fn config((dns, name, zone): Table) -> settings::Https {
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let listen = port.local_addr().unwrap();
     let https = secure(dns, name, zone, Some(TOKEN)).check().unwrap();
-    settings::Https { listen, ..https }
+    settings::Https {
+        listen,
+        public_port: listen.port(),
+        ..https
+    }
 }
 
 struct Running {
@@ -357,15 +378,18 @@ impl Running {
     }
 
     /// Trusts the fake authority only, and checks the name.
-    async fn connect(&self) -> TlsStream<TcpStream> {
+    fn trusting(&self) -> ClientConfig {
         let mut roots = RootCertStore::empty();
         roots.add(self.fake.ca_certificate.der().clone()).unwrap();
         let provider = Arc::new(provider());
-        let config = ClientConfig::builder_with_provider(provider)
+        ClientConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
             .unwrap()
             .with_root_certificates(roots)
-            .with_no_client_auth();
+            .with_no_client_auth()
+    }
+
+    async fn connect(&self) -> TlsStream<TcpStream> {
         let start = Instant::now();
         let stream = loop {
             match TcpStream::connect(self.config.listen).await {
@@ -374,6 +398,11 @@ impl Running {
             }
             sleep(Duration::from_millis(5)).await;
         };
+        self.handshake(stream).await
+    }
+
+    async fn handshake(&self, stream: TcpStream) -> TlsStream<TcpStream> {
+        let config = self.trusting();
         let name = ServerName::try_from(self.config.name.clone()).unwrap();
         let connector = TlsConnector::from(Arc::new(config));
         connector.connect(name, stream).await.unwrap()
@@ -839,6 +868,147 @@ async fn the_address_is_published_at_the_start_and_when_it_changes() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn from_the_internet_the_name_leads_to_the_box_and_follows_it() {
+    for table in [DESEC, DUCKDNS] {
+        let fake = Fake::start().await;
+        let folder = tempfile::tempdir().unwrap();
+        let config = settings::Https {
+            reach: Reach::Internet,
+            public_port: 443,
+            ..config(table)
+        };
+        let running = run(&fake, &config, &folder.path().join("https"));
+        let at = |public: &'static str| {
+            move |https: &Https| {
+                let internet = https.internet.as_ref().unwrap();
+                https.failures.is_empty() && internet.public_address.as_deref() == Some(public)
+            }
+        };
+        let https = running.until("published", at("203.0.113.1")).await;
+        let expected = Internet {
+            public_address: Some("203.0.113.1".to_owned()),
+            public_port: 443,
+            local_address: Some("192.0.2.7".to_owned()),
+            local_port: config.listen.port(),
+        };
+        assert_eq!(https.internet, Some(expected));
+
+        *fake.seen.lock().unwrap() = "203.0.113.2";
+        running.until("followed", at("203.0.113.2")).await;
+        let last = || {
+            let changes = fake.changes();
+            let is_address = |c: &&String| c.contains("\"A\"") || c.contains("&ip=2");
+            changes.iter().rfind(is_address).cloned().unwrap()
+        };
+        assert!(last().contains("203.0.113.2"), "{}", last());
+
+        let failed = |https: &Https| https.failures.iter().any(|f| f.step == Step::Address);
+        for wrong in ["192.168.1.2", "100.64.0.1", "nothing"] {
+            *fake.seen.lock().unwrap() = wrong;
+            running.until("refused", failed).await;
+            assert!(last().contains("203.0.113.2"), "{}", last());
+            *fake.seen.lock().unwrap() = "203.0.113.2";
+            running.until("back", at("203.0.113.2")).await;
+        }
+
+        let https = running
+            .until("ready", |https| https.address.is_some())
+            .await;
+        let address = format!("https://{}", config.name);
+        assert_eq!(https.address, Some(address.clone()));
+        drop(running.connect().await);
+        let answer = running
+            .plain("GET /parametres HTTP/1.1\r\nhost: a\r\n\r\n")
+            .await;
+        assert!(
+            answer.contains(&format!("location: {address}/parametres")),
+            "{answer}"
+        );
+        running.stop().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn from_the_internet_the_password_is_asked() {
+    let fake = Fake::start().await;
+    let folder = tempfile::tempdir().unwrap();
+    let config = settings::Https {
+        reach: Reach::Internet,
+        ..config(DESEC)
+    };
+    let running = run(&fake, &config, &folder.path().join("https"));
+    with_password(&running.home);
+    let mut page = running.get("/api/status").await;
+    read_until(&mut page, "401 Unauthorized").await;
+
+    let body = json!({ "password": PASSWORD }).to_string();
+    let request = format!(
+        "POST /api/session HTTP/1.1\r\nhost: localhost\r\ncontent-type: application/json\r\n\
+         content-length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    let mut stream = running.connect().await;
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let answer = read_until(&mut stream, "\r\n\r\n").await;
+    let cookie = answer.split("set-cookie: ").nth(1).unwrap();
+    let cookie = cookie.split(';').next().unwrap();
+    let request = format!("GET /api/status HTTP/1.1\r\nhost: a\r\ncookie: {cookie}\r\n\r\n");
+    let mut stream = running.connect().await;
+    stream.write_all(request.as_bytes()).await.unwrap();
+    read_until(&mut stream, "\"signed_in\":true").await;
+    running.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn who_comes_from_the_internet_is_let_in_only_when_it_is_chosen() {
+    for (reach, expected) in [
+        (Reach::Home, "403 Forbidden"),
+        (Reach::Internet, "401 Unauthorized"),
+    ] {
+        let fake = Fake::start().await;
+        let folder = tempfile::tempdir().unwrap();
+        let config = settings::Https {
+            reach,
+            ..config(DESEC)
+        };
+        let running = run(&fake, &config, &folder.path().join("https"));
+        drop(running.connect().await);
+        let stranger = web::tests::come_from_the_internet(config.listen.port()).await;
+        let mut stranger = running.handshake(stranger).await;
+        running.ask(&mut stranger, "/api/status").await;
+        read_until(&mut stranger, expected).await;
+        running.stop().await;
+    }
+}
+
+#[test]
+fn an_address_is_public_when_it_can_be_reached_from_anywhere() {
+    for public in [
+        "203.0.113.1",
+        "8.8.8.8",
+        "100.63.0.1",
+        "100.128.0.1",
+        "172.32.0.1",
+    ] {
+        assert!(is_public(public.parse().unwrap()), "{public}");
+    }
+    for other in [
+        "192.168.1.1",
+        "10.0.0.1",
+        "172.16.0.1",
+        "127.0.0.1",
+        "169.254.1.1",
+        "100.64.0.1",
+        "100.127.0.1",
+        "0.0.0.0",
+        "224.0.0.1",
+        "255.255.255.255",
+    ] {
+        assert!(!is_public(other.parse().unwrap()), "{other}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn homebeat_stops_while_a_page_is_open() {
     let fake = Fake::start().await;
     let folder = tempfile::tempdir().unwrap();
@@ -929,9 +1099,9 @@ async fn a_connection_that_says_nothing_is_closed_and_holds_up_no_other() {
 #[test]
 fn the_port_is_left_out_of_the_address_when_it_is_the_usual_one() {
     let mut config = config(DESEC);
-    config.listen.set_port(443);
+    config.public_port = 443;
     assert_eq!(address_of(&config), "https://home.example.org");
-    config.listen.set_port(8443);
+    config.public_port = 8443;
     assert_eq!(address_of(&config), "https://home.example.org:8443");
 }
 
@@ -984,8 +1154,8 @@ async fn the_access_follows_what_is_wanted_without_a_restart() {
     read_until(&mut page, "text/event-stream").await;
 
     let moved = settings::Https {
-        listen: config(DESEC).listen,
-        ..first.clone()
+        reach: first.reach,
+        ..config(DESEC)
     };
     wanted.send_replace(Some(moved.clone()));
     running.until("moved", served(moved.listen.port())).await;

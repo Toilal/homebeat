@@ -1,4 +1,4 @@
-//! An `https` address on the local network, with a certificate from Let's Encrypt.
+//! An `https` address, at home or from the internet, with a certificate from Let's Encrypt.
 
 mod acme;
 mod certificate;
@@ -42,7 +42,8 @@ use self::{
 use crate::{
     control::CLOSING,
     home::{Home, now},
-    settings,
+    settings::{self, Reach},
+    web,
 };
 
 type Client = HyperClient<HttpsConnector<HttpConnector>, BodyWrapper<Bytes>>;
@@ -50,13 +51,27 @@ type Client = HyperClient<HttpsConnector<HttpConnector>, BodyWrapper<Bytes>>;
 const MINUTE: Duration = Duration::from_secs(60);
 
 /// The `https` address and what keeps it from working
-#[derive(Clone, Debug, PartialEq, Serialize, ToSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, ToSchema)]
 pub struct Https {
     /// The address to open, once it has a valid certificate
     pub address: Option<String>,
     /// When the certificate ends, in seconds since 1970
     pub expires: Option<i64>,
     pub failures: Vec<Failure>,
+    /// None when it works at home only
+    pub internet: Option<Internet>,
+}
+
+/// What makes the address work from the internet
+#[derive(Clone, Debug, PartialEq, Serialize, ToSchema)]
+pub struct Internet {
+    /// The one of the box, once the name leads to it
+    pub public_address: Option<String>,
+    /// The port to open on the box
+    pub public_port: u16,
+    /// Where the box has to lead that port
+    pub local_address: Option<String>,
+    pub local_port: u16,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, ToSchema)]
@@ -100,6 +115,7 @@ struct Services {
     letsencrypt: String,
     desec: String,
     duckdns: String,
+    seen: String,
     /// From the challenge being published to every name server having it.
     settling: Duration,
     /// Between two attempts; the last one goes on.
@@ -124,6 +140,7 @@ impl Services {
             letsencrypt: letsencrypt.url().to_owned(),
             desec: "https://desec.io".to_owned(),
             duckdns: "https://www.duckdns.org".to_owned(),
+            seen: "https://checkipv4.dedyn.io".to_owned(),
             settling: match config.service {
                 // Its second name server is minutes behind the first.
                 settings::DnsService::Desec { .. } => 5 * MINUTE,
@@ -145,7 +162,9 @@ impl Services {
 
 /// Told to a route by the request it is given, when it came over `https`.
 #[derive(Clone, Copy)]
-pub struct OverHttps;
+pub struct OverHttps {
+    pub reach: Reach,
+}
 
 /// Gives the `https` address that is wanted, whatever it becomes, until the home closes.
 pub async fn follow(
@@ -210,7 +229,14 @@ async fn run_with(
         home: home.clone(),
         address: address_of(&config),
     };
-    status.update(|_| {});
+    status.update(|https| {
+        https.internet = (config.reach == Reach::Internet).then(|| Internet {
+            public_address: None,
+            public_port: config.public_port,
+            local_address: None,
+            local_port: config.listen.port(),
+        });
+    });
     let saved = Saved::load(&file, &config);
     if let Some(certificate) = &saved.certificate {
         status.certified(certificate.until);
@@ -231,7 +257,7 @@ async fn run_with(
             status: &status,
         };
         tokio::join!(
-            follow_address(&services, address, &dns, &status),
+            follow_address(&services, config.reach, address, &dns, &status),
             keeper.run()
         );
     };
@@ -248,7 +274,12 @@ async fn run_with(
         stopping.send_replace(true);
         pending::<()>().await;
     };
-    let app = app.layer(Extension(OverHttps));
+    let reach = config.reach;
+    let app = app.layer(Extension(OverHttps { reach }));
+    let app = match reach {
+        Reach::Home => web::for_the_home(app),
+        Reach::Internet => app,
+    };
     tokio::select! {
         () = follow => {}
         () = stop => {}
@@ -275,7 +306,7 @@ async fn trusting_client(services: &Services, status: &Status) -> Client {
 }
 
 fn address_of(config: &settings::Https) -> String {
-    match config.listen.port() {
+    match config.public_port {
         443 => format!("https://{}", config.name),
         port => format!("https://{}:{port}", config.name),
     }
@@ -308,6 +339,19 @@ fn local_address() -> io::Result<Ipv4Addr> {
     }
 }
 
+/// Whether it can be reached from anywhere.
+pub fn is_public(address: Ipv4Addr) -> bool {
+    let [first, second, ..] = address.octets();
+    let is_shared = first == 100 && (64..128).contains(&second);
+    !(address.is_private()
+        || address.is_loopback()
+        || address.is_link_local()
+        || address.is_multicast()
+        || is_shared
+        || first == 0
+        || first >= 240)
+}
+
 /// What the settings page shows.
 struct Status {
     home: Arc<Home>,
@@ -316,11 +360,7 @@ struct Status {
 
 impl Status {
     fn update(&self, change: impl FnOnce(&mut Https)) {
-        let mut https = self.home.https().unwrap_or(Https {
-            address: None,
-            expires: None,
-            failures: Vec::new(),
-        });
+        let mut https = self.home.https().unwrap_or_default();
         change(&mut https);
         self.home.set_https(Some(https));
     }
@@ -348,14 +388,23 @@ impl Status {
         });
     }
 
+    fn internet(&self, change: impl FnOnce(&mut Internet)) {
+        self.update(|https| {
+            if let Some(internet) = &mut https.internet {
+                change(internet);
+            }
+        });
+    }
+
     fn succeeded(&self, step: Step) {
         self.update(|https| https.failures.retain(|failure| failure.step != step));
     }
 }
 
-/// Makes the name lead to this machine, wherever it is on the network.
+/// Makes the name lead to this machine, wherever it is on the network, or to the box.
 async fn follow_address(
     services: &Services,
+    reach: Reach,
     address: impl Fn() -> io::Result<Ipv4Addr>,
     dns: &Dns,
     status: &Status,
@@ -363,7 +412,15 @@ async fn follow_address(
     let mut published = None;
     let mut failures = 0;
     loop {
-        let found = address();
+        let local = address().map_err(|error| Error::new(format!("no network: {error}")));
+        let found = match reach {
+            Reach::Home => local,
+            Reach::Internet => {
+                let local = local.ok().map(|local| local.to_string());
+                status.internet(|internet| internet.local_address = local);
+                dns.public_address().await
+            }
+        };
         let wait = match found {
             Ok(address) if published == Some(address) => {
                 failures = 0;
@@ -373,6 +430,9 @@ async fn follow_address(
             Ok(address) => match dns.publish_address(address).await {
                 Ok(()) => {
                     published = Some(address);
+                    status.internet(|internet| {
+                        internet.public_address = Some(address.to_string());
+                    });
                     failures = 0;
                     status.succeeded(Step::Address);
                     services.address
@@ -387,8 +447,8 @@ async fn follow_address(
                 }
             },
             Err(error) => {
-                let wait = services.retries[0];
-                let error = Error::new(format!("no network: {error}"));
+                // Not longer and longer: the name is wrong from the moment the address changes.
+                let wait = services.retries[0].max(error.retry_after.unwrap_or_default());
                 status.failed(Step::Address, &error, wait);
                 wait
             }
@@ -570,7 +630,7 @@ async fn serve(
             .acceptor(acceptor)
             .first_request_timeout(services.opening)
             .handle(handle.clone())
-            .serve(app.into_make_service())
+            .serve(app.into_make_service_with_connect_info::<SocketAddr>())
             .await
     };
     let reload = async {

@@ -16,7 +16,7 @@ use super::{AppState, failure};
 use crate::{
     control::{Control, Refused},
     https::OverHttps,
-    settings::{Dns, Problem, Secure, Token},
+    settings::{Dns, Problem, Reach, Secure, Token},
 };
 
 /// What is set
@@ -29,6 +29,8 @@ struct Settings {
     secure: Option<SecureAccess>,
     /// Where a token has to be given, when it is not taken here
     token_address: Option<String>,
+    /// The password itself is never told
+    has_password: bool,
 }
 
 /// The secure access
@@ -42,6 +44,8 @@ struct SecureAccess {
     has_token: bool,
     port: u16,
     staging: bool,
+    reach: Reach,
+    public_port: Option<u16>,
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -61,6 +65,11 @@ struct NewSecureAccess {
     port: u16,
     /// Test certificates, which browsers refuse
     staging: bool,
+    reach: Reach,
+    /// The port of the box that leads to `port`, when it is another one
+    public_port: Option<u16>,
+    /// Asked to those who come from the internet; without it, the one kept is used
+    password: Option<String>,
 }
 
 pub fn router() -> OpenApiRouter<AppState> {
@@ -115,10 +124,12 @@ async fn set_secure(
         token: new.token.as_deref().map(Token::new),
         port: new.port,
         staging: new.staging,
+        reach: new.reach,
+        public_port: new.public_port,
     };
     let over_https = from.over_https;
     let changed = change(&state, |control| async move {
-        control.set_secure(secure, over_https).await
+        control.set_secure(secure, new.password, over_https).await
     })
     .await;
     answer(changed, from, &state)
@@ -187,16 +198,19 @@ fn current(from: OwnPage, state: &AppState) -> Settings {
             has_token: secure.token.is_some(),
             port: secure.port,
             staging: secure.staging,
+            reach: secure.reach,
+            public_port: secure.public_port,
         }),
         token_address: (!from.over_https)
             .then(|| state.home.working_https())
             .flatten(),
+        has_password: settings.password.is_some(),
     }
 }
 
 /// A request from a page of homebeat. Another site can have its own name lead here, and so
 /// have a browser of the home take its pages for those of homebeat: no such name is accepted.
-struct OwnPage {
+pub struct OwnPage {
     over_https: bool,
 }
 
@@ -296,7 +310,7 @@ mod tests {
     fn filled_in(token: Option<&str>) -> Value {
         json!({
             "dns": "desec", "name": "home.example.org", "zone": "example.org",
-            "token": token, "port": free_port(), "staging": false,
+            "token": token, "port": free_port(), "staging": false, "reach": "home",
         })
     }
 
@@ -304,7 +318,7 @@ mod tests {
         home.set_https(Some(Https {
             address: Some("https://home.example.org:8443".to_owned()),
             expires: Some(expires),
-            failures: Vec::new(),
+            ..Https::default()
         }));
     }
 
@@ -367,7 +381,9 @@ mod tests {
         let (_, read) = ask(&app, Method::GET, "/api/settings", Value::Null).await;
         assert_eq!(read["token_address"], "https://home.example.org:8443");
 
-        let secure = app.clone().layer(axum::Extension(OverHttps));
+        let secure = app
+            .clone()
+            .layer(axum::Extension(OverHttps { reach: Reach::Home }));
         let (_, read) = ask(&secure, Method::GET, "/api/settings", Value::Null).await;
         assert_eq!(read["token_address"], Value::Null);
         let (status, _) = ask(&secure, Method::PUT, SECURE, filled_in(Some("s3cret"))).await;

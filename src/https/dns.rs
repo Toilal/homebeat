@@ -12,7 +12,7 @@ use instant_acme::BodyWrapper;
 use serde_json::json;
 use tokio::time::timeout;
 
-use super::{Client, Error, Services};
+use super::{Client, Error, Services, is_public};
 use crate::settings::{self, DnsService, Token};
 
 const ANSWERING: Duration = Duration::from_secs(30);
@@ -24,6 +24,8 @@ pub struct Dns {
     service: DnsService,
     token: Token,
     base: String,
+    /// Gives the address it is asked from
+    seen: String,
     client: Client,
 }
 
@@ -37,6 +39,7 @@ impl Dns {
             service: config.service.clone(),
             token: config.token.clone(),
             base: base.clone(),
+            seen: services.seen.clone(),
             client,
         }
     }
@@ -47,9 +50,38 @@ impl Dns {
                 let records = [address.to_string()];
                 self.write_desec(zone, subname, "A", &records).await
             }
-            DnsService::Duckdns { domain } => {
-                self.update_duckdns(domain, &format!("ip={address}")).await
+            DnsService::Duckdns { domain } => self
+                .update_duckdns(domain, &format!("ip={address}"))
+                .await
+                .map(drop),
+        }
+    }
+
+    /// The one the internet sees, which is the one of the box. DuckDNS takes it at once.
+    pub async fn public_address(&self) -> Result<Ipv4Addr, Error> {
+        let answer = match &self.service {
+            DnsService::Desec { .. } => {
+                let request = Request::get(&self.seen).body(BodyWrapper::default());
+                let (status, headers, body) = self.call("deSEC", request).await?;
+                if !status.is_success() {
+                    return Err(Error {
+                        retry_after: retry_after(&headers),
+                        ..Error::new(format!("deSEC answers {status}"))
+                    });
+                }
+                body
             }
+            DnsService::Duckdns { domain } => {
+                self.update_duckdns(domain, "ip=&verbose=true").await?
+            }
+        };
+        let answer = String::from_utf8_lossy(&answer);
+        let found = answer.lines().find_map(|line| line.trim().parse().ok());
+        let found = found.ok_or_else(|| Error::new("the public address cannot be found"))?;
+        if is_public(found) {
+            Ok(found)
+        } else {
+            Err(Error::new(format!("{found} is not a public address")))
         }
     }
 
@@ -60,9 +92,10 @@ impl Dns {
                 self.write_desec(zone, &challenge(subname), "TXT", &records)
                     .await
             }
-            DnsService::Duckdns { domain } => {
-                self.update_duckdns(domain, &format!("txt={value}")).await
-            }
+            DnsService::Duckdns { domain } => self
+                .update_duckdns(domain, &format!("txt={value}"))
+                .await
+                .map(drop),
         }
     }
 
@@ -73,10 +106,10 @@ impl Dns {
                     .await
             }
             // Without `txt`, `clear` would remove the address.
-            DnsService::Duckdns { domain } => {
-                self.update_duckdns(domain, &format!("txt={value}&clear=true"))
-                    .await
-            }
+            DnsService::Duckdns { domain } => self
+                .update_duckdns(domain, &format!("txt={value}&clear=true"))
+                .await
+                .map(drop),
         }
     }
 
@@ -119,7 +152,7 @@ impl Dns {
         })
     }
 
-    async fn update_duckdns(&self, domain: &str, change: &str) -> Result<(), Error> {
+    async fn update_duckdns(&self, domain: &str, change: &str) -> Result<Bytes, Error> {
         let token = self.token.secret();
         let request = Request::get(format!(
             "{}/update?domains={domain}&token={token}&{change}",
@@ -128,7 +161,7 @@ impl Dns {
         .body(BodyWrapper::default());
         let (status, headers, body) = self.call("DuckDNS", request).await?;
         if status.is_success() && body.starts_with(b"OK") {
-            return Ok(());
+            return Ok(body);
         }
         let refusal = if status.is_success() {
             format!("DuckDNS refuses the token, or the name {domain}")

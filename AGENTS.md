@@ -5,6 +5,8 @@
 
 - **Local only**: devices are reached over the local network, never through a cloud. Only the
   optional secure access (`src/https/`) talks to the internet: Let's Encrypt and the DNS service.
+- **From the internet**, when it is chosen, nothing is given nor done before the password: every
+  route under `/api` goes behind `session::guard`. The `http` port is for the home only.
 - **Light**: few dependencies, each justified. Prefer pure Rust crates: C is compiled for
   the Pi by `zig`, through `tools/arm-cc`, for SQLite and `ring` (TLS) only.
 - **Settings** are changed in the settings page and kept in SQLite (`src/settings.rs`), never in
