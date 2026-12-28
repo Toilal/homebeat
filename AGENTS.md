@@ -7,8 +7,10 @@
   optional `[https]` (`src/https/`) talks to the internet: Let's Encrypt and the DNS service.
 - **Light**: few dependencies, each justified. Prefer pure Rust crates: C is compiled for
   the Pi by `zig`, through `tools/arm-cc`, for SQLite and `ring` (TLS) only.
-- **Secrets** live in `homebeat.toml`, ignored by git. `homebeat.example.toml` documents
-  every key, with no real value.
+- **Settings** are changed in the settings page and kept in SQLite (`src/settings.rs`), never in
+  a file to edit. They apply at once (`src/control.rs`), without a restart.
+- **Secrets** are settings too: the API takes them and never gives them back, nothing logs them,
+  and the database is for its owner only. `homebeat.db*` is ignored by git.
 - **Never cut the power of a running machine**: the NAS shuts itself down first.
 - **UI**: Vue 3, Vuetify, Pinia and vue-router in `ui/`, embedded in the binary: Node never
   runs on the Pi. Its texts are in French. It loads nothing from the internet: icons are

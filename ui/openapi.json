@@ -103,6 +103,146 @@
         }
       }
     },
+    "/api/settings": {
+      "get": {
+        "summary": "The settings, without the secrets",
+        "operationId": "settings",
+        "responses": {
+          "200": {
+            "description": "What is set",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Settings"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The address of the page could be that of another site"
+          }
+        }
+      }
+    },
+    "/api/settings/http": {
+      "put": {
+        "summary": "Moves the `http` address to another port",
+        "operationId": "set_http_port",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewHttpPort"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "It answers on the new port",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Settings"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Nothing is changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/settings/secure": {
+      "put": {
+        "summary": "Turns the secure access on, as given",
+        "operationId": "set_secure",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewSecureAccess"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "It is being set up",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Settings"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Nothing is changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Turns the secure access off, and keeps what was filled in",
+        "operationId": "turn_secure_off",
+        "responses": {
+          "200": {
+            "description": "Its port closes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Settings"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/settings/secure/token": {
+      "delete": {
+        "summary": "Forgets the token of the secure access",
+        "operationId": "forget_token",
+        "responses": {
+          "200": {
+            "description": "It is no longer kept",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Settings"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The secure access is on"
+          }
+        }
+      }
+    },
     "/api/status": {
       "get": {
         "summary": "The running service",
@@ -198,6 +338,13 @@
           "failed"
         ]
       },
+      "Dns": {
+        "type": "string",
+        "enum": [
+          "desec",
+          "duckdns"
+        ]
+      },
       "Failure": {
         "type": "object",
         "required": [
@@ -218,6 +365,15 @@
             "$ref": "#/components/schemas/Step"
           }
         }
+      },
+      "Field": {
+        "type": "string",
+        "enum": [
+          "name",
+          "zone",
+          "token",
+          "port"
+        ]
       },
       "Https": {
         "type": "object",
@@ -272,6 +428,171 @@
           }
         }
       },
+      "NewHttpPort": {
+        "type": "object",
+        "required": [
+          "port"
+        ],
+        "properties": {
+          "port": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "NewSecureAccess": {
+        "type": "object",
+        "required": [
+          "dns",
+          "name",
+          "port",
+          "staging"
+        ],
+        "properties": {
+          "dns": {
+            "$ref": "#/components/schemas/Dns"
+          },
+          "name": {
+            "type": "string",
+            "description": "The name to open homebeat with"
+          },
+          "port": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "staging": {
+            "type": "boolean",
+            "description": "Test certificates, which browsers refuse"
+          },
+          "token": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Of the DNS service; without it, the one kept is used"
+          },
+          "zone": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "deSEC only: the domain created there, when it is not the name"
+          }
+        }
+      },
+      "Problem": {
+        "type": "object",
+        "description": "Why a field is refused",
+        "required": [
+          "field",
+          "reason"
+        ],
+        "properties": {
+          "field": {
+            "$ref": "#/components/schemas/Field"
+          },
+          "reason": {
+            "$ref": "#/components/schemas/Reason"
+          }
+        }
+      },
+      "Reason": {
+        "type": "string",
+        "enum": [
+          "missing",
+          "invalid",
+          "not_in_zone",
+          "not_duckdns",
+          "taken",
+          "not_allowed",
+          "same_port",
+          "over_https"
+        ]
+      },
+      "SecureAccess": {
+        "type": "object",
+        "description": "The secure access",
+        "required": [
+          "on",
+          "dns",
+          "name",
+          "has_token",
+          "port",
+          "staging"
+        ],
+        "properties": {
+          "dns": {
+            "$ref": "#/components/schemas/Dns"
+          },
+          "has_token": {
+            "type": "boolean",
+            "description": "The token itself is never told"
+          },
+          "name": {
+            "type": "string"
+          },
+          "on": {
+            "type": "boolean"
+          },
+          "port": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "staging": {
+            "type": "boolean"
+          },
+          "zone": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "Settings": {
+        "type": "object",
+        "description": "What is set",
+        "required": [
+          "http_port"
+        ],
+        "properties": {
+          "forced_port": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The `http` port of this run, when the command that started homebeat gives it",
+            "minimum": 0
+          },
+          "http_port": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "secure": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SecureAccess",
+                "description": "None as long as it was never filled in"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "token_address": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Where a token has to be given, when it is not taken here"
+          }
+        }
+      },
       "Status": {
         "type": "object",
         "required": [
@@ -287,7 +608,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/Https",
-                "description": "None when it is not configured"
+                "description": "None when it is turned off"
               },
               {
                 "type": "null"

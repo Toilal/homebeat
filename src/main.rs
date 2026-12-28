@@ -1,21 +1,25 @@
 mod api;
-mod config;
+mod control;
 mod device;
 mod discovery;
 mod home;
 mod https;
+mod settings;
 mod store;
 mod ui;
 mod web;
 
-use std::{env, path::PathBuf, process::ExitCode, sync::Arc};
+use std::{env, ffi::OsString, path::PathBuf, process::ExitCode, sync::Arc};
 
-use tokio::{
-    net::TcpListener,
-    signal::unix::{SignalKind, signal},
-};
+use tokio::signal::unix::{SignalKind, signal};
 
-use crate::{config::Config, home::Home, store::Store};
+use crate::{control::Control, home::Home, store::Store};
+
+const HELP: &str = "\
+homebeat [--port PORT] [FOLDER]
+
+FOLDER       where its data is, the current folder by default
+--port PORT  the http port of this run, instead of that of the settings";
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -28,41 +32,119 @@ async fn main() -> ExitCode {
     }
 }
 
+#[derive(Debug, PartialEq)]
+struct Arguments {
+    port: Option<u16>,
+    folder: PathBuf,
+}
+
+impl Arguments {
+    fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Self, String> {
+        let mut arguments = arguments.into_iter();
+        let (mut port, mut folder) = (None, None);
+        while let Some(argument) = arguments.next() {
+            if argument == "--port" {
+                let given = arguments
+                    .next()
+                    .and_then(|given| given.to_str()?.parse().ok());
+                port = Some(
+                    given
+                        .filter(|port| *port != 0)
+                        .ok_or("--port: not a port")?,
+                );
+            } else if argument.to_string_lossy().starts_with('-') || folder.is_some() {
+                return Err(HELP.to_owned());
+            } else {
+                folder = Some(PathBuf::from(argument));
+            }
+        }
+        let folder = folder.unwrap_or_else(|| PathBuf::from("."));
+        if !folder.is_dir() {
+            let folder = folder.display();
+            return Err(format!(
+                "{folder}: not a folder, where the data would be\n\n{HELP}"
+            ));
+        }
+        Ok(Self { port, folder })
+    }
+}
+
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let path = env::args_os()
-        .nth(1)
-        .map_or_else(|| PathBuf::from("homebeat.toml"), PathBuf::from);
-    let config = Config::load(&path)?;
-    let home = Arc::new(Home::new(Store::open(&config.database)?)?);
+    let arguments = Arguments::parse(env::args_os().skip(1))?;
+    let old = arguments.folder.join("homebeat.toml");
+    if old.exists() {
+        eprintln!(
+            "{} is not read: everything is set in the settings page",
+            old.display()
+        );
+    }
+    let database = arguments.folder.join("homebeat.db");
+    let home = Arc::new(Home::new(Store::open(&database)?)?);
 
     let mut terminate = signal(SignalKind::terminate())?;
-    let listener = TcpListener::bind(config.listen).await?;
-    println!("listening on http://{}", listener.local_addr()?);
+    let port = arguments.port.unwrap_or(home.settings().http_port);
+    let listener = control::listen(port).map_err(|error| {
+        format!("cannot listen on port {port}: {error}\n`homebeat --port PORT` uses another one")
+    })?;
     tokio::spawn(discovery::run(home.clone()));
 
-    let app = web::router(home.clone());
-    let https = config.https.map(|https| {
-        let file = https::file(&config.database);
-        tokio::spawn(https::run(https, file, home.clone(), app.clone()))
-    });
-
-    axum::serve(listener, app)
-        .with_graceful_shutdown({
-            let home = home.clone();
-            async move {
-                tokio::select! {
-                    _ = terminate.recv() => {}
-                    _ = tokio::signal::ctrl_c() => {}
-                }
-                home.close();
+    let (control, changes) = Control::new(home.clone(), arguments.port);
+    let app = web::router(control);
+    let https = https::file(&database);
+    let https = https::follow(changes.https, https, home.clone(), app.clone());
+    let https = tokio::spawn(https);
+    tokio::spawn({
+        let home = home.clone();
+        async move {
+            tokio::select! {
+                _ = terminate.recv() => {}
+                _ = tokio::signal::ctrl_c() => {}
             }
-        })
-        .await?;
-    if let Some(https) = https
-        && let Err(error) = https.await
-    {
+            home.close();
+        }
+    });
+    control::serve_http(listener, changes.http, home.clone(), app).await?;
+    if let Err(error) = https.await {
         eprintln!("https: {error}");
     }
     home.save_seen();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(arguments: &[&str]) -> Result<Arguments, String> {
+        Arguments::parse(arguments.iter().map(OsString::from))
+    }
+
+    #[test]
+    fn the_folder_and_the_port_are_optional() {
+        for (arguments, port, folder) in [
+            (&[][..], None, "."),
+            (&["src"], None, "src"),
+            (&["--port", "81"], Some(81), "."),
+            (&["src", "--port", "81"], Some(81), "src"),
+        ] {
+            let folder = folder.into();
+            assert_eq!(parse(arguments), Ok(Arguments { port, folder }));
+        }
+    }
+
+    #[test]
+    fn what_is_not_understood_is_told() {
+        for (arguments, told) in [
+            (&["--port"][..], "--port"),
+            (&["--port", "0"], "--port"),
+            (&["--port", "http"], "--port"),
+            (&["--help"], "FOLDER"),
+            (&["src", "ui"], "FOLDER"),
+            (&["Cargo.toml"], "Cargo.toml: not a folder"),
+            (&["nowhere"], "nowhere: not a folder"),
+        ] {
+            let error = parse(arguments).unwrap_err();
+            assert!(error.contains(told), "{error}");
+        }
+    }
 }

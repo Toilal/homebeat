@@ -9,7 +9,7 @@ use rustls::pki_types::{CertificateDer, pem::PemObject};
 use serde::{Deserialize, Serialize};
 use x509_parser::parse_x509_certificate;
 
-use crate::config;
+use crate::settings;
 
 /// What is kept across restarts.
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -39,8 +39,8 @@ pub fn file(database: &Path) -> PathBuf {
 }
 
 impl Saved {
-    /// Leaves out what the configuration no longer asks for.
-    pub fn load(file: &Path, config: &config::Https) -> Self {
+    /// Leaves out what the settings no longer asks for.
+    pub fn load(file: &Path, config: &settings::Https) -> Self {
         let saved = fs::read(file).and_then(|bytes| Ok(serde_json::from_slice::<Self>(&bytes)?));
         let mut saved = saved.unwrap_or_else(|error| {
             if error.kind() != ErrorKind::NotFound {

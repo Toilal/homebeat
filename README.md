@@ -16,29 +16,29 @@ for:
 ## Run it
 
 ```sh
-cp homebeat.example.toml homebeat.toml   # optional, git ignores the copy
-cargo x build ui                         # needs Node 24 or later
-cargo run                                # http://localhost:8080
+cargo x build ui   # needs Node 24 or later
+cargo run          # http://localhost:8080
 ```
 
-The devices added are kept in `homebeat.db`, an SQLite database beside the configuration
-file, or where its `database` key says.
+Everything is set in its settings page, « Paramètres », and applies at once. The devices added and
+the settings are kept in `homebeat.db`, an SQLite database that only the user running homebeat can
+read, in the current folder or the one given: `homebeat /var/lib/homebeat`.
 
-Another configuration file can be given: `homebeat /etc/homebeat.toml`.
+When another program has the port of the page, `homebeat --port 8081` uses another one for this
+run, whatever the settings say.
 
-The page has no password: keep it on the local network.
+The page has no password: anyone on the local network can change the settings. Keep it there.
 
 ## Open it over HTTPS
 
 Phones install a web application only from an `https` address. homebeat gets one on the local
 network, with a certificate from [Let's Encrypt](https://letsencrypt.org) that it renews by
-itself. It takes a name, held by one of two free services, and its token in the `[https]`
-table of `homebeat.toml`, which `homebeat.example.toml` describes:
+itself. The settings page asks for a name, held by one of two free services, and its token:
 
 - **[deSEC](https://desec.io)**, with a domain of your own. To leave the domain where it is,
   create only a subdomain at deSEC, such as `home.example.org`, and add two `NS` records for
-  `home` at your current provider: `ns1.desec.io.` and `ns2.desec.org.`. Then set `name` to a
-  name in it, such as `homebeat.home.example.org`, and `zone` to `home.example.org`.
+  `home` at your current provider: `ns1.desec.io.` and `ns2.desec.org.`. Then give a name in
+  it, such as `homebeat.home.example.org`, and the zone, `home.example.org`.
   [Limit the token](https://desec.readthedocs.io/en/latest/auth/tokens.html) to what homebeat
   writes: after the default policy, which allows nothing, one for `A` on `homebeat` and one for
   `TXT` on `_acme-challenge.homebeat`.
@@ -46,20 +46,22 @@ table of `homebeat.toml`, which `homebeat.example.toml` describes:
   opens the whole account.
 
 homebeat makes the name lead to its address on the local network, asks for the certificate, then
-listens on port 8443. The settings page gives the address to open, or tells what failed. Opened
-with `http://`, that port leads to the `https` address. The `http` port, 8080, stays as it is, for
-when the internet or the certificate is missing.
+listens on port 8443, or the one chosen. The settings page gives the address to open, or tells
+what failed. Opened with `http://`, that port leads to the `https` address. The `http` port, 8080,
+stays as it is, for when the internet or the certificate is missing.
 
 To know:
 
-- Let's Encrypt gives 5 certificates a week for a name: try the settings with `staging = true`
-  first. Using it accepts [its terms](https://letsencrypt.org/repository/).
+- Let's Encrypt gives 5 certificates a week for a name: try the settings with the test
+  certificates first. Using it accepts [its terms](https://letsencrypt.org/repository/).
 - Certificates are listed publicly: choose a name that says nothing of the home. It leads to a
   local address, of no use from outside.
 - Some boxes refuse names that lead to a local address (DNS rebinding protection): allow the
   name there if it does not open.
 - The Pi needs the `ca-certificates` package, which Raspberry Pi OS has.
 - The certificate and its key are in `homebeat.db-https`, beside the database.
+- The first token crosses the local network in clear, as there is no `https` address yet. Once it
+  works, a token is only taken there.
 
 ## Install it on a phone
 

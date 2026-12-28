@@ -9,6 +9,7 @@ mod tests;
 
 use std::{
     fmt,
+    future::pending,
     io::{self, ErrorKind},
     net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket},
     path::PathBuf,
@@ -16,7 +17,7 @@ use std::{
     time::Duration,
 };
 
-use axum::{Router, body::Bytes};
+use axum::{Extension, Router, body::Bytes};
 use axum_server::{Handle, tls_rustls::RustlsConfig};
 use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
 use hyper_util::{
@@ -39,15 +40,14 @@ use self::{
     redirect::Redirect,
 };
 use crate::{
-    config,
+    control::CLOSING,
     home::{Home, now},
+    settings,
 };
 
 type Client = HyperClient<HttpsConnector<HttpConnector>, BodyWrapper<Bytes>>;
 
 const MINUTE: Duration = Duration::from_secs(60);
-/// How long the pages have to end when homebeat stops.
-const CLOSING: Duration = Duration::from_secs(5);
 
 /// The `https` address and what keeps it from working
 #[derive(Clone, Debug, PartialEq, Serialize, ToSchema)]
@@ -113,7 +113,7 @@ struct Services {
 }
 
 impl Services {
-    fn new(config: &config::Https) -> Self {
+    fn new(config: &settings::Https) -> Self {
         let letsencrypt = if config.staging {
             LetsEncrypt::Staging
         } else {
@@ -126,8 +126,8 @@ impl Services {
             duckdns: "https://www.duckdns.org".to_owned(),
             settling: match config.service {
                 // Its second name server is minutes behind the first.
-                config::DnsService::Desec { .. } => 5 * MINUTE,
-                config::DnsService::Duckdns { .. } => MINUTE,
+                settings::DnsService::Desec { .. } => 5 * MINUTE,
+                settings::DnsService::Duckdns { .. } => MINUTE,
             },
             retries: [MINUTE, 10 * MINUTE, 100 * MINUTE, 24 * 60 * MINUTE],
             certificate: 12 * 60 * MINUTE,
@@ -143,20 +143,69 @@ impl Services {
     }
 }
 
-/// Runs until the home closes. A failure is told, and stops nothing.
-pub async fn run(config: config::Https, file: PathBuf, home: Arc<Home>, app: Router) {
-    let services = Services::new(&config);
-    run_with(services, local_address, config, file, home, app).await;
-}
+/// Told to a route by the request it is given, when it came over `https`.
+#[derive(Clone, Copy)]
+pub struct OverHttps;
 
-async fn run_with(
-    services: Services,
-    address: impl Fn() -> io::Result<Ipv4Addr>,
-    config: config::Https,
+/// Gives the `https` address that is wanted, whatever it becomes, until the home closes.
+pub async fn follow(
+    wanted: watch::Receiver<Option<settings::Https>>,
     file: PathBuf,
     home: Arc<Home>,
     app: Router,
 ) {
+    follow_with(Services::new, local_address, wanted, file, home, app).await;
+}
+
+async fn follow_with(
+    services: impl Fn(&settings::Https) -> Services,
+    address: impl Fn() -> io::Result<Ipv4Addr> + Clone,
+    mut wanted: watch::Receiver<Option<settings::Https>>,
+    file: PathBuf,
+    home: Arc<Home>,
+    app: Router,
+) {
+    let mut changes = home.subscribe();
+    while changes.borrow().is_some() {
+        home.set_https(None);
+        let config = wanted.borrow_and_update().clone();
+        let stop = async {
+            tokio::select! {
+                Ok(()) = wanted.changed() => {}
+                _ = changes.wait_for(Option::is_none) => {}
+            }
+        };
+        tokio::pin!(stop);
+        if let Some(config) = config {
+            let (services, address) = (services(&config), address.clone());
+            let (file, home, app) = (file.clone(), home.clone(), app.clone());
+            let running = run_with(services, address, config, file, home, app, &mut stop);
+            if running.await {
+                continue;
+            }
+        }
+        stop.await;
+    }
+}
+
+/// Runs until it is told to stop, or tells that it could not go on. A failure is told, and
+/// stops nothing.
+async fn run_with(
+    services: Services,
+    address: impl Fn() -> io::Result<Ipv4Addr>,
+    config: settings::Https,
+    file: PathBuf,
+    home: Arc<Home>,
+    app: Router,
+    stop: impl Future<Output = ()>,
+) -> bool {
+    let stopping = watch::Sender::new(false);
+    let stopped = || {
+        let mut stopping = stopping.subscribe();
+        async move {
+            let _ = stopping.wait_for(|stopping| *stopping).await;
+        }
+    };
     let status = Status {
         home: home.clone(),
         address: address_of(&config),
@@ -186,10 +235,26 @@ async fn run_with(
             keeper.run()
         );
     };
+    let follow = async {
+        // Nothing is asked for any more while the pages end.
+        tokio::select! {
+            () = follow => {}
+            () = stopped() => {}
+        }
+        pending::<()>().await;
+    };
+    let stop = async {
+        stop.await;
+        stopping.send_replace(true);
+        pending::<()>().await;
+    };
+    let app = app.layer(Extension(OverHttps));
     tokio::select! {
         () = follow => {}
-        () = serve(&services, config.listen, received, app, &status) => {}
+        () = stop => {}
+        () = serve(&services, config.listen, received, app, &status, stopped()) => {}
     }
+    *stopping.borrow()
 }
 
 /// Waits for the certificate authorities of the system, which may be missing.
@@ -209,7 +274,7 @@ async fn trusting_client(services: &Services, status: &Status) -> Client {
     }
 }
 
-fn address_of(config: &config::Https) -> String {
+fn address_of(config: &settings::Https) -> String {
     match config.listen.port() {
         443 => format!("https://{}", config.name),
         port => format!("https://{}:{port}", config.name),
@@ -257,7 +322,7 @@ impl Status {
             failures: Vec::new(),
         });
         change(&mut https);
-        self.home.set_https(https);
+        self.home.set_https(Some(https));
     }
 
     fn certified(&self, until: i64) {
@@ -452,19 +517,16 @@ impl Keeper<'_> {
     }
 }
 
-/// Serves the pages from the first certificate until the home closes.
+/// Serves the pages from the first certificate until it is stopped.
 async fn serve(
     services: &Services,
     listen: SocketAddr,
     mut certificates: watch::Receiver<Option<Certificate>>,
     app: Router,
     status: &Status,
+    stopped: impl Future<Output = ()>,
 ) {
-    let mut changes = status.home.subscribe();
-    let closed = async move {
-        let _ = changes.wait_for(Option::is_none).await;
-    };
-    tokio::pin!(closed);
+    tokio::pin!(stopped);
 
     let ready = async {
         let tls = loop {
@@ -497,7 +559,7 @@ async fn serve(
             Some(ready) => ready,
             None => return,
         },
-        () = &mut closed => return,
+        () = &mut stopped => return,
     };
     status.succeeded(Step::Listen);
 
@@ -521,12 +583,12 @@ async fn serve(
                 eprintln!("https: the new certificate cannot be used: {error}");
             }
         }
-        std::future::pending::<()>().await;
+        pending::<()>().await;
     };
     let stop = async {
-        closed.await;
+        stopped.await;
         handle.graceful_shutdown(Some(CLOSING));
-        std::future::pending::<()>().await;
+        pending::<()>().await;
     };
     println!("listening on {}", status.address);
     tokio::select! {

@@ -1,3 +1,5 @@
+mod settings;
+
 use std::{convert::Infallible, sync::Arc, time::Instant};
 
 use axum::{
@@ -17,6 +19,7 @@ use utoipa::ToSchema;
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 use crate::{
+    control::Control,
     device::Device,
     home::{AddError, Discovery, Home},
     https::Https,
@@ -26,13 +29,15 @@ use crate::{
 pub struct AppState {
     started: Instant,
     home: Arc<Home>,
+    control: Arc<Control>,
 }
 
 impl AppState {
-    pub fn new(home: Arc<Home>) -> Self {
+    pub fn new(control: Arc<Control>) -> Self {
         Self {
             started: Instant::now(),
-            home,
+            home: control.home.clone(),
+            control,
         }
     }
 }
@@ -42,7 +47,7 @@ struct Status {
     version: &'static str,
     uptime_seconds: u64,
     discovery: Discovery,
-    /// None when it is not configured
+    /// None when it is turned off
     https: Option<Https>,
 }
 
@@ -58,6 +63,7 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(devices, add_device))
         .routes(routes!(remove_device))
         .routes(routes!(discovered))
+        .merge(settings::router())
         // Left out of the schema: a generated client would wait for the end of the stream.
         .route("/events", get(events))
 }

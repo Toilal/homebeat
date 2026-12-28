@@ -1,0 +1,137 @@
+<script setup lang="ts">
+import { computed, ref } from 'vue'
+
+import type { Dns, Problem, Settings } from '../api/generated'
+import { draftOf } from '../draft'
+import { portOf, textsOf } from '../problems'
+import { useSettingsStore } from '../stores/settings'
+
+const props = defineProps<{ settings: Settings }>()
+
+const store = useSettingsStore()
+const saved = computed(() => props.settings.secure)
+const draft = draftOf(() => ({
+  dns: saved.value?.dns ?? ('desec' as Dns),
+  name: saved.value?.name ?? '',
+  zone: saved.value?.zone ?? '',
+  port: String(saved.value?.port ?? 8443),
+  staging: saved.value?.staging ?? false,
+}))
+const token = ref('')
+const problems = ref<Problem[]>([])
+
+const keepsToken = computed(() => saved.value?.has_token && saved.value.dns === draft.value.dns)
+const renamed = computed(() => draft.value.name.trim().toLowerCase() !== saved.value?.name)
+const moves = computed(
+  () => saved.value?.on && (renamed.value || portOf(draft.value.port) !== saved.value.port),
+)
+const overHttp = location.protocol === 'http:'
+
+async function save() {
+  const { dns, name, zone, port, staging } = draft.value
+  const wrong = await store.saveSecure({
+    dns,
+    name,
+    zone: dns === 'desec' && zone ? zone : null,
+    token: token.value || null,
+    port: portOf(port),
+    staging,
+  })
+  problems.value = wrong ?? []
+  if (!wrong) token.value = ''
+}
+
+async function act(action: () => Promise<unknown>) {
+  problems.value = []
+  await action()
+}
+</script>
+
+<template>
+  <form @submit.prevent="save">
+    <v-radio-group
+      :model-value="draft.dns"
+      label="Service qui porte le nom"
+      color="primary"
+      inline
+      @update:model-value="(dns) => dns && (draft.dns = dns)"
+    >
+      <v-radio value="desec" label="deSEC" />
+      <v-radio value="duckdns" label="DuckDNS" />
+    </v-radio-group>
+    <v-text-field
+      v-model="draft.name"
+      label="Nom"
+      :placeholder="draft.dns === 'desec' ? 'maison.example.org' : 'NOM.duckdns.org'"
+      autocapitalize="off"
+      autocomplete="off"
+      spellcheck="false"
+      :error-messages="textsOf(problems, 'name')"
+    />
+    <v-text-field
+      v-if="draft.dns === 'desec'"
+      v-model="draft.zone"
+      label="Zone"
+      hint="Le domaine créé chez deSEC, si ce n’est pas le nom lui-même."
+      persistent-hint
+      class="mb-4"
+      autocapitalize="off"
+      autocomplete="off"
+      spellcheck="false"
+      :error-messages="textsOf(problems, 'zone')"
+    />
+    <p v-if="settings.token_address" class="mb-4">
+      {{ keepsToken ? 'Le jeton est enregistré. Il' : 'Le jeton' }} ne se change que depuis
+      <a :href="`${settings.token_address}/parametres`" class="text-primary">l’adresse sécurisée</a>.
+    </p>
+    <v-text-field
+      v-else
+      v-model="token"
+      label="Jeton"
+      type="password"
+      autocomplete="off"
+      :hint="
+        keepsToken
+          ? 'Enregistré : laissez vide pour le garder.'
+          : overHttp
+            ? 'Il passera en clair sur le réseau de la maison, faute d’adresse sécurisée.'
+            : ''
+      "
+      persistent-hint
+      class="mb-4"
+      :error-messages="textsOf(problems, 'token')"
+    />
+    <v-text-field
+      v-model="draft.port"
+      label="Port de l’accès sécurisé"
+      type="number"
+      inputmode="numeric"
+      :error-messages="textsOf(problems, 'port')"
+    />
+    <v-checkbox
+      :model-value="draft.staging"
+      label="Certificats de test, que les navigateurs refusent"
+      color="primary"
+      @update:model-value="(staging) => (draft.staging = !!staging)"
+    />
+    <v-alert v-if="moves" type="warning" variant="tonal" class="mb-4">
+      <p>
+        L’adresse va changer : les applications installées, les favoris et les codes scannés
+        garderont l’ancienne.
+      </p>
+      <p v-if="renamed">
+        Un certificat sera demandé pour ce nom. Il n’en est donné que cinq par semaine pour un même
+        nom.
+      </p>
+    </v-alert>
+    <div class="d-flex flex-wrap ga-2">
+      <v-btn type="submit" color="primary" variant="tonal" :loading="store.saving">
+        {{ saved?.on ? 'Enregistrer' : 'Activer' }}
+      </v-btn>
+      <v-btn v-if="saved?.on" variant="text" @click="act(store.turnOff)">Désactiver</v-btn>
+      <v-btn v-else-if="saved?.has_token" variant="text" @click="act(store.forget)">
+        Oublier le jeton
+      </v-btn>
+    </div>
+  </form>
+</template>

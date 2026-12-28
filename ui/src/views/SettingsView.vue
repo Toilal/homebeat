@@ -1,12 +1,22 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onMounted, watch } from 'vue'
 import { useTheme } from 'vuetify'
 
+import HttpAddress from '../components/HttpAddress.vue'
 import SecureAccess from '../components/SecureAccess.vue'
+import { retryWhile } from '../retry'
+import { useSettingsStore } from '../stores/settings'
 import { useStatusStore } from '../stores/status'
 import { saveTheme, type Theme, THEMES } from '../theme'
 
 const status = useStatusStore()
+const settings = useSettingsStore()
+onMounted(settings.load)
+watch(() => status.status, settings.load)
+retryWhile(
+  computed(() => settings.unreachable),
+  settings.load,
+)
 const theme = useTheme()
 const chosen = computed({
   get: () => (theme.isSystem.value ? 'system' : theme.name.value) as Theme,
@@ -30,5 +40,21 @@ const chosen = computed({
       </p>
     </v-card-text>
   </v-card>
-  <SecureAccess v-if="status.status" :https="status.status.https" class="mt-6" />
+  <v-alert v-if="settings.refused" type="warning" variant="tonal" class="mt-6">
+    Pour changer les autres réglages, ouvrez homebeat par l’adresse IP de sa machine.
+  </v-alert>
+  <v-alert v-if="settings.moved" type="info" variant="tonal" class="any-wrap mt-6">
+    homebeat s’ouvre maintenant à l’adresse
+    <a :href="`${settings.moved}/parametres`">{{ settings.moved }}</a>.
+  </v-alert>
+  <v-alert v-if="settings.error" type="error" variant="tonal" class="mt-6">
+    {{ settings.error }}
+  </v-alert>
+  <SecureAccess
+    v-if="status.status"
+    :https="status.status.https"
+    :settings="settings.settings"
+    class="mt-6"
+  />
+  <HttpAddress v-if="settings.settings" :settings="settings.settings" class="mt-6" />
 </template>

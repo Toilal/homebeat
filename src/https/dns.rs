@@ -13,7 +13,7 @@ use serde_json::json;
 use tokio::time::timeout;
 
 use super::{Client, Error, Services};
-use crate::config::{self, DnsService, Token};
+use crate::settings::{self, DnsService, Token};
 
 const ANSWERING: Duration = Duration::from_secs(30);
 /// Seconds, above the least deSEC takes.
@@ -28,7 +28,7 @@ pub struct Dns {
 }
 
 impl Dns {
-    pub fn new(config: &config::Https, services: &Services, client: Client) -> Self {
+    pub fn new(config: &settings::Https, services: &Services, client: Client) -> Self {
         let base = match config.service {
             DnsService::Desec { .. } => &services.desec,
             DnsService::Duckdns { .. } => &services.duckdns,

@@ -92,7 +92,10 @@ fn dev(api: bool, ui: bool) -> Result {
 
 fn start_api() -> Result<Running> {
     let xtask = env::current_exe().map_err(|error| error.to_string())?;
-    Running::start(in_dir(&root(), xtask.with_file_name("homebeat")))
+    let mut homebeat = in_dir(&root(), xtask.with_file_name("homebeat"));
+    // Where Vite looks for the API, whatever the settings say.
+    homebeat.args(["--port", "8080"]);
+    Running::start(homebeat)
 }
 
 /// Vite reloads the page by itself when the client changes.
@@ -145,10 +148,10 @@ impl Drop for Running {
 
 type Sources = Vec<(PathBuf, Option<SystemTime>)>;
 
-/// What the API is built from and configured with, each with its last change.
+/// What the API is built from, each with its last change.
 fn sources() -> Sources {
     let mut found = Vec::new();
-    for file in ["Cargo.toml", "Cargo.lock", "build.rs", "homebeat.toml"] {
+    for file in ["Cargo.toml", "Cargo.lock", "build.rs"] {
         let path = root().join(file);
         found.push((path.clone(), modified(&path)));
     }
