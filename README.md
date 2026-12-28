@@ -55,6 +55,9 @@ stays as it is, for when the internet or the certificate is missing.
 
 To know:
 
+- homebeat asks for the certificate about half a minute after the name servers of the service all
+  have its proof: it asks them itself, on port 53. Where the network does not allow that, it waits
+  5 minutes with deSEC, 1 with DuckDNS.
 - Let's Encrypt gives 5 certificates a week for a name: try the settings with the test
   certificates first. Using it accepts [its terms](https://letsencrypt.org/repository/).
 - Certificates are listed publicly: choose a name that says nothing of the home. At home only, it

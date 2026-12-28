@@ -28,7 +28,10 @@ use tokio::{
 use tokio_rustls::{TlsConnector, client::TlsStream};
 use x509_parser::parse_x509_certificate;
 
-use super::*;
+use super::{
+    settling::tests::{answer as dns_answer, name_server},
+    *,
+};
 use crate::{
     access::tests::{PASSWORD, with_password, with_slow_password},
     control::{Control, tests::free_port},
@@ -114,7 +117,12 @@ impl Fake {
             desec: self.url.clone(),
             duckdns: self.url.clone(),
             seen: format!("{}/seen", self.url),
-            settling: Duration::ZERO,
+            settling: Settling {
+                name_servers: Vec::new(),
+                every: short,
+                margin: Duration::ZERO,
+                longest: Duration::ZERO,
+            },
             retries: [short; 4],
             certificate: short,
             address: short,
@@ -518,6 +526,61 @@ async fn a_certificate_is_obtained_served_then_used_again_after_a_restart() {
         sleep(Duration::from_millis(200)).await;
         assert_eq!(fake.orders(), 1);
         restarted.stop().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_certificate_is_asked_for_once_the_name_servers_have_the_challenge() {
+    let fake = Fake::start().await;
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("homebeat.db-https");
+    let asked = Arc::new(AtomicUsize::new(0));
+    let name_server = {
+        let (fake, asked) = (fake.clone(), asked.clone());
+        name_server(move |query| {
+            let name = b"\x0f_acme-challenge\x04home\x07example\x03org\0";
+            assert!(query[12..].starts_with(name));
+            assert_eq!(fake.order.lock().unwrap()["status"], "pending");
+            let challenge = fake.challenge.lock().unwrap().clone().unwrap();
+            let is_there = asked.fetch_add(1, Ordering::SeqCst) == 2;
+            let value = if is_there {
+                challenge.trim_matches('"')
+            } else {
+                "old"
+            };
+            vec![dns_answer(query, &[value])]
+        })
+        .await
+    };
+    let mut services = fake.services();
+    services.settling.name_servers = vec![name_server];
+    services.settling.longest = 5 * MINUTE;
+    let running = run_on(&fake, services, &config(DESEC), &file);
+    running
+        .until("ready", |https| https.address.is_some())
+        .await;
+    assert_eq!(asked.load(Ordering::SeqCst), 3);
+    running.stop().await;
+}
+
+#[test]
+fn the_name_servers_and_the_longest_wait_are_those_of_the_service() {
+    for (table, count, first, last, longest) in [
+        (DESEC, 2, "ns1.desec.io:53", "ns2.desec.org:53", 5 * MINUTE),
+        (
+            DUCKDNS,
+            9,
+            "ns1.duckdns.org:53",
+            "ns9.duckdns.org:53",
+            MINUTE,
+        ),
+    ] {
+        let settling = Services::new(&config(table)).settling;
+        let servers = &settling.name_servers;
+        assert_eq!(servers.len(), count);
+        assert_eq!((&*servers[0], &*servers[count - 1]), (first, last));
+        assert_eq!(settling.longest, longest);
+        assert_eq!(settling.margin, MINUTE / 2);
     }
 }
 

@@ -1,17 +1,15 @@
-use std::time::Duration;
-
 use instant_acme::{
     Account, AccountCredentials, AuthorizationStatus, CertificateIdentifier, ChallengeType,
     Identifier, NewAccount, NewOrder, Order, OrderStatus, RetryPolicy,
 };
 use serde::Deserialize;
 use serde_json::Value;
-use tokio::time::sleep;
 
 use super::{
     Client, Error, MINUTE,
     certificate::Certificate,
     dns::{Dns, causes},
+    settling::Settling,
 };
 
 const POLLING: RetryPolicy = RetryPolicy::new().timeout(MINUTE.saturating_mul(5));
@@ -111,10 +109,10 @@ pub async fn certificate(
     mut order: Order,
     dns: &Dns,
     name: &str,
-    settling: Duration,
+    settling: &Settling,
 ) -> Result<Certificate, Error> {
     let mut published = None;
-    let proved = prove(&mut order, dns, settling, &mut published).await;
+    let proved = prove(&mut order, dns, name, settling, &mut published).await;
     if let Some(challenge) = published
         && let Err(error) = dns.remove_challenge(&challenge).await
     {
@@ -130,7 +128,8 @@ pub async fn certificate(
 async fn prove(
     order: &mut Order,
     dns: &Dns,
-    settling: Duration,
+    name: &str,
+    settling: &Settling,
     published: &mut Option<String>,
 ) -> Result<(), Error> {
     let mut authorizations = order.authorizations();
@@ -144,8 +143,9 @@ async fn prove(
             .ok_or_else(|| Error::new("Let's Encrypt offers no check by DNS"))?;
         let value = challenge.key_authorization().dns_value();
         dns.publish_challenge(&value).await?;
-        *published = Some(value);
-        sleep(settling).await;
+        let value = published.insert(value);
+        let record = format!("_acme-challenge.{name}");
+        settling.wait(&record, value).await;
         challenge.set_ready().await?;
     }
     if order.poll_ready(&POLLING).await? == OrderStatus::Ready {
