@@ -97,6 +97,8 @@ struct Error {
     message: String,
     /// How long the service asks to wait
     retry_after: Option<Duration>,
+    /// It will be the same until something is changed
+    is_refusal: bool,
 }
 
 impl Error {
@@ -104,6 +106,7 @@ impl Error {
         Self {
             message: message.to_string(),
             retry_after: None,
+            is_refusal: false,
         }
     }
 }
@@ -447,8 +450,10 @@ async fn follow_address(
                 }
             },
             Err(error) => {
-                // Not longer and longer: the name is wrong from the moment the address changes.
-                let wait = services.retries[0].max(error.retry_after.unwrap_or_default());
+                // Longer and longer only when it is refused: the name is wrong from the moment
+                // the address changes.
+                failures = if error.is_refusal { failures + 1 } else { 0 };
+                let wait = services.retry(failures, &error);
                 status.failed(Step::Address, &error, wait);
                 wait
             }
