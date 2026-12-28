@@ -379,6 +379,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_certificates_do_not_make_https_the_only_way() {
+        let home = Arc::new(home());
+        let app = app(&home);
+        let mut secure = filled_in(Some("s3cret"));
+        secure["staging"] = true.into();
+        ask(&app, Method::PUT, SECURE, secure).await;
+        works(&home, now() + 1000);
+        let (_, read) = ask(&app, Method::GET, "/api/settings", Value::Null).await;
+        assert_eq!(read["token_address"], Value::Null);
+        let (status, _) = ask(&app, Method::PUT, SECURE, filled_in(Some("s3cret"))).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    #[tokio::test]
     async fn another_site_neither_reads_nor_changes_the_settings() {
         let home = Arc::new(home());
         let app = app(&home);

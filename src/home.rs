@@ -203,10 +203,11 @@ impl Home {
         }
     }
 
-    /// The `https` address, when it can be used in place of the `http` one.
+    /// The `https` address, when browsers can use it in place of the `http` one.
     pub fn working_https(&self) -> Option<String> {
+        let is_test = self.settings().secure.is_some_and(|secure| secure.staging);
         self.https()
-            .filter(|https| https.failures.is_empty())
+            .filter(|https| !is_test && https.failures.is_empty())
             .and_then(|https| https.address)
     }
 
