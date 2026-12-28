@@ -19,7 +19,10 @@ use tokio::{task::spawn_blocking, time::timeout};
 use utoipa::ToSchema;
 use utoipa_axum::{router::OpenApiRouter, routes};
 
-use super::{AppState, failure, settings::OwnPage};
+use super::{
+    AppState, failure,
+    settings::{OwnPage, asked_name},
+};
 use crate::{
     access::{Key, Refused},
     home::{SIGNED_IN, now},
@@ -29,6 +32,8 @@ use crate::{
 
 /// Browsers take that prefix over `https` only, for this very name.
 const COOKIE_NAME: &str = "__Host-homebeat";
+/// What proxies add to say who they speak for
+const FORWARDED: [&str; 3] = ["forwarded", "x-forwarded-for", "x-forwarded-host"];
 const DAY: i64 = 24 * 3600;
 /// Bytes: enough for the longest password, however it is written
 const LONGEST: usize = 4096;
@@ -147,14 +152,29 @@ impl Visitor {
 impl FromRequestParts<AppState> for Visitor {
     type Rejection = std::convert::Infallible;
 
-    async fn from_request_parts(parts: &mut Parts, _: &AppState) -> Result<Self, Self::Rejection> {
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
         let over_https = parts.extensions.get::<OverHttps>();
         let held = held(&parts.headers).map(|held| (held.to_owned(), Key::of(held)));
         Ok(Self {
-            asked: over_https.is_some_and(|over| over.reach == Reach::Internet),
+            asked: over_https.is_some_and(|over| over.reach == Reach::Internet)
+                || is_from_outside(parts, state),
             held,
         })
     }
+}
+
+/// Whether they come by the address given for outside. The proxy there is a machine of the home,
+/// and may replace the name that was asked by its own.
+fn is_from_outside(parts: &Parts, state: &AppState) -> bool {
+    state.home.settings().public_url.is_some_and(|url| {
+        FORWARDED
+            .iter()
+            .any(|name| parts.headers.contains_key(*name))
+            || asked_name(parts).is_some_and(|name| name == url.name())
+    })
 }
 
 fn held(headers: &HeaderMap) -> Option<&str> {
@@ -233,6 +253,7 @@ mod tests {
         access::tests::{PASSWORD, with_password},
         control::Control,
         home::{Home, tests::home},
+        settings::{PublicUrl, Settings},
         web,
     };
 
@@ -297,6 +318,8 @@ mod tests {
             (Method::DELETE, "/api/settings/secure/token"),
             (Method::POST, "/api/settings/secure/domains"),
             (Method::GET, "/api/settings/secure/ports/8443"),
+            (Method::PUT, "/api/settings/public-url"),
+            (Method::DELETE, "/api/settings/public-url"),
         ] {
             for held in ["", "0123"] {
                 let answer = ask(&app, method.as_str(), path, held, Value::Null).await;
@@ -401,6 +424,68 @@ mod tests {
         let (_, app) = app(Reach::Home);
         assert_eq!(status(&app, "/api/devices", "").await, StatusCode::OK);
         assert_eq!(sign_in(&app, PASSWORD).await.status(), StatusCode::CONFLICT);
+    }
+
+    #[tokio::test]
+    async fn the_password_is_asked_to_who_comes_through_a_proxy_of_the_address_from_outside() {
+        let home = Arc::new(home());
+        with_password(&home);
+        let app = web::router(Control::new(home.clone(), None).0);
+        let come = async |host: &str, header: &str, path: &str, held: &str| {
+            let request = Request::get(path)
+                .header(HOST, host)
+                .header(header, "203.0.113.9")
+                .header(COOKIE, format!("{COOKIE_NAME}={held}"))
+                .body(Body::empty())
+                .unwrap();
+            app.clone().oneshot(request).await.unwrap().status()
+        };
+        let path = "/api/devices";
+        assert_eq!(
+            come("a.example.net", "x-other", path, "").await,
+            StatusCode::OK
+        );
+
+        home.save_settings(Settings {
+            public_url: Some(PublicUrl::parse("https://a.example.net").unwrap()),
+            ..home.settings()
+        })
+        .unwrap();
+        for (host, header, expected) in [
+            ("a.example.net", "x-other", StatusCode::UNAUTHORIZED),
+            ("A.example.net:443", "x-other", StatusCode::UNAUTHORIZED),
+            (
+                "192.0.2.7:8080",
+                "x-forwarded-for",
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                "192.0.2.7:8080",
+                "x-forwarded-host",
+                StatusCode::UNAUTHORIZED,
+            ),
+            ("192.0.2.7:8080", "forwarded", StatusCode::UNAUTHORIZED),
+            ("192.0.2.7:8080", "x-other", StatusCode::OK),
+        ] {
+            assert_eq!(
+                come(host, header, path, "").await,
+                expected,
+                "{host} {header}"
+            );
+        }
+
+        let sign_in = Request::post("/api/session")
+            .header(HOST, "a.example.net")
+            .header(CONTENT_TYPE, "application/json")
+            .body(Body::from(json!({ "password": PASSWORD }).to_string()))
+            .unwrap();
+        let signed_in = app.clone().oneshot(sign_in).await.unwrap();
+        assert_eq!(signed_in.status(), StatusCode::NO_CONTENT);
+        let held = held_by(&signed_in);
+        for path in [path, "/api/settings"] {
+            let status = come("a.example.net", "x-forwarded-for", path, &held).await;
+            assert_eq!(status, StatusCode::OK, "{path}");
+        }
     }
 
     #[tokio::test]

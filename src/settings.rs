@@ -5,6 +5,7 @@ use std::{
     net::{Ipv4Addr, SocketAddr},
 };
 
+use axum::http::Uri;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
@@ -18,6 +19,8 @@ pub struct Settings {
     pub secure: Option<Secure>,
     /// Asked to those who come from the internet
     pub password: Option<Password>,
+    /// Where homebeat is opened from outside, through something it does not manage
+    pub public_url: Option<PublicUrl>,
 }
 
 impl Default for Settings {
@@ -26,6 +29,7 @@ impl Default for Settings {
             http_port: 8080,
             secure: None,
             password: None,
+            public_url: None,
         }
     }
 }
@@ -114,6 +118,54 @@ impl fmt::Debug for Token {
     }
 }
 
+/// An `https` address without a page, as browsers write it: `https://home.example.org`.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(transparent)]
+pub struct PublicUrl(String);
+
+impl PublicUrl {
+    /// The pages of homebeat are at the root, and its cookie is taken over `https` only.
+    pub fn parse(typed: &str) -> Result<Self, Reason> {
+        let typed = tidy(typed);
+        if typed.is_empty() {
+            return Err(Reason::Missing);
+        }
+        let whole = if typed.contains("://") {
+            typed
+        } else {
+            format!("https://{typed}")
+        };
+        let uri: Uri = whole.parse().map_err(|_| Reason::Invalid)?;
+        let host = uri.host().filter(|host| is_domain(host));
+        let host = host.ok_or(Reason::Invalid)?;
+        let origin = match uri.port_u16() {
+            None | Some(443) => host.to_owned(),
+            Some(0) => return Err(Reason::Invalid),
+            Some(port) => format!("{host}:{port}"),
+        };
+        let written = uri.authority().map(|authority| authority.as_str());
+        let is_plain = written == Some(&origin) || written == Some(&format!("{host}:443"));
+        let is_root = matches!(
+            uri.path_and_query().map(|page| page.as_str()),
+            None | Some("/")
+        );
+        if uri.scheme_str() != Some("https") || !is_plain || !is_root || whole.contains('#') {
+            return Err(Reason::Invalid);
+        }
+        Ok(Self(format!("https://{origin}")))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// Without its port.
+    pub fn name(&self) -> &str {
+        let origin = self.0.trim_start_matches("https://");
+        origin.split(':').next().unwrap_or(origin)
+    }
+}
+
 /// Why a field is refused
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, ToSchema)]
 pub struct Problem {
@@ -130,6 +182,7 @@ pub enum Field {
     Port,
     PublicPort,
     Password,
+    PublicUrl,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, ToSchema)]
@@ -282,6 +335,34 @@ pub mod tests {
             public_port: None,
         }
         .tidy()
+    }
+
+    #[test]
+    fn an_address_from_outside_is_https_and_without_a_page() {
+        for (typed, expected) in [
+            (" https://Home.example.org/ ", "https://home.example.org"),
+            ("home.example.org", "https://home.example.org"),
+            ("home.example.org:8443", "https://home.example.org:8443"),
+            ("https://home.example.org:443", "https://home.example.org"),
+        ] {
+            let url = PublicUrl::parse(typed).unwrap();
+            assert_eq!((url.as_str(), url.name()), (expected, "home.example.org"));
+        }
+        assert_eq!(PublicUrl::parse(" "), Err(Reason::Missing));
+        for typed in [
+            "http://home.example.org",
+            "https://home.example.org/homebeat",
+            "https://home.example.org/?page",
+            "https://home.example.org/#page",
+            "https://me@home.example.org",
+            "https://home.example.org:0",
+            "https://home.example.org:99999",
+            "https://192.0.2.7",
+            "https://",
+            "home",
+        ] {
+            assert_eq!(PublicUrl::parse(typed), Err(Reason::Invalid), "{typed}");
+        }
     }
 
     #[test]

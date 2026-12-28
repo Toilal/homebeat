@@ -16,7 +16,7 @@ use super::{AppState, failure};
 use crate::{
     control::{Control, Refused},
     https::OverHttps,
-    settings::{Dns, Problem, Reach, Reason, Secure, Token},
+    settings::{Dns, Problem, Reach, Reason, Secure, Settings as Kept, Token},
 };
 
 /// What is set
@@ -31,6 +31,8 @@ struct Settings {
     token_address: Option<String>,
     /// The password itself is never told
     has_password: bool,
+    /// Where homebeat is opened from outside, through something it does not manage
+    public_url: Option<String>,
 }
 
 /// The secure access
@@ -72,6 +74,14 @@ struct NewSecureAccess {
     password: Option<String>,
 }
 
+#[derive(Deserialize, ToSchema)]
+struct NewPublicUrl {
+    /// `https`, without a page
+    url: String,
+    /// Asked to those who come from there; without it, the one kept is used
+    password: Option<String>,
+}
+
 /// Whose domains are looked up
 #[derive(Deserialize, ToSchema)]
 struct Account {
@@ -94,6 +104,7 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(set_http_port))
         .routes(routes!(set_secure, turn_secure_off))
         .routes(routes!(forget_token))
+        .routes(routes!(set_public_url, forget_public_url))
         .routes(routes!(domains))
         .routes(routes!(check_port))
 }
@@ -176,6 +187,35 @@ async fn forget_token(from: OwnPage, State(state): State<AppState>) -> Response 
         &state,
         |control| async move { control.forget_token().await },
     )
+    .await;
+    answer(changed, from, &state)
+}
+
+/// Gives the address homebeat is opened with from outside
+#[utoipa::path(put, path = "/settings/public-url", request_body = NewPublicUrl, responses(
+    (status = OK, description = "The password is asked there", body = Settings),
+    (status = UNPROCESSABLE_ENTITY, description = "Nothing is changed", body = [Problem]),
+))]
+async fn set_public_url(
+    from: OwnPage,
+    State(state): State<AppState>,
+    Json(new): Json<NewPublicUrl>,
+) -> Response {
+    let changed = change(&state, |control| async move {
+        control.set_public_url(&new.url, new.password).await
+    })
+    .await;
+    answer(changed, from, &state)
+}
+
+/// Forgets the address homebeat is opened with from outside
+#[utoipa::path(delete, path = "/settings/public-url", responses(
+    (status = OK, description = "It is no longer kept", body = Settings),
+))]
+async fn forget_public_url(from: OwnPage, State(state): State<AppState>) -> Response {
+    let changed = change(&state, |control| async move {
+        control.forget_public_url().await
+    })
     .await;
     answer(changed, from, &state)
 }
@@ -265,6 +305,7 @@ fn current(from: OwnPage, state: &AppState) -> Settings {
             .then(|| state.home.working_https())
             .flatten(),
         has_password: settings.password.is_some(),
+        public_url: settings.public_url.map(|url| url.as_str().to_owned()),
     }
 }
 
@@ -281,18 +322,28 @@ impl FromRequestParts<AppState> for OwnPage {
         parts: &mut Parts,
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
-        let host = parts.headers.get(HOST).and_then(|host| host.to_str().ok());
-        // HTTP/2 has it in the address.
-        let host = host.or(parts.uri.authority().map(|authority| authority.as_str()));
-        let host = host.map(name_of).ok_or(StatusCode::FORBIDDEN)?;
-        let secure = state.home.settings().secure;
-        if !is_of_the_home(&host) && secure.is_none_or(|secure| secure.name != host) {
+        let host = asked_name(parts).ok_or(StatusCode::FORBIDDEN)?;
+        let Kept {
+            secure, public_url, ..
+        } = state.home.settings();
+        let is_own = is_of_the_home(&host)
+            || secure.is_some_and(|secure| secure.name == host)
+            || public_url.is_some_and(|url| url.name() == host);
+        if !is_own {
             return Err(StatusCode::FORBIDDEN);
         }
         Ok(Self {
             over_https: parts.extensions.get::<OverHttps>().is_some(),
         })
     }
+}
+
+/// The name the page was opened with.
+pub fn asked_name(parts: &Parts) -> Option<String> {
+    let host = parts.headers.get(HOST).and_then(|host| host.to_str().ok());
+    // HTTP/2 has it in the address.
+    let host = host.or(parts.uri.authority().map(|authority| authority.as_str()));
+    host.map(name_of)
 }
 
 /// Without its port.
@@ -594,6 +645,12 @@ mod tests {
             (Method::DELETE, SECURE, Value::Null),
             (Method::DELETE, forget, Value::Null),
             (Method::POST, DOMAINS, json!({ "token": "s3cret" })),
+            (
+                Method::PUT,
+                "/api/settings/public-url",
+                json!({ "url": "example.com" }),
+            ),
+            (Method::DELETE, "/api/settings/public-url", Value::Null),
             (Method::GET, "/api/settings/secure/ports/8443", Value::Null),
         ] {
             let mut request = request(method, path, &body);
@@ -623,6 +680,42 @@ mod tests {
         own.headers_mut()
             .insert(HOST, "home.example.org:8443".parse().unwrap());
         assert_eq!(send(&app, own).await.0, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn an_address_from_outside_takes_a_password_and_is_then_one_of_homebeat() {
+        const PUBLIC_URL: &str = "/api/settings/public-url";
+        let home = Arc::new(home());
+        let app = app(&home);
+        let url = |url: &str| json!({ "url": url });
+        let (status, problems) = ask(&app, Method::PUT, PUBLIC_URL, url("http://a.b")).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        let expected = json!([
+            { "field": "public_url", "reason": "invalid" },
+            { "field": "password", "reason": "missing" },
+        ]);
+        assert_eq!(problems, expected);
+        assert_eq!(home.settings(), Kept::default());
+
+        let mut with_password = url("home.example.net/");
+        with_password["password"] = "correct horse battery".into();
+        let (_, set) = ask(&app, Method::PUT, PUBLIC_URL, with_password).await;
+        assert_eq!(set["public_url"], "https://home.example.net");
+        assert_eq!(set["has_password"], true);
+        let from_there = async || {
+            let mut request = request(Method::GET, "/api/settings", &Value::Null);
+            let host = "home.example.net".parse().unwrap();
+            request.headers_mut().insert(HOST, host);
+            send(&app, request).await.0
+        };
+        assert_eq!(from_there().await, StatusCode::UNAUTHORIZED);
+
+        let (status, _) = ask(&app, Method::PUT, PUBLIC_URL, url("b.example.net")).await;
+        assert_eq!(status, StatusCode::OK);
+        let (_, forgotten) = ask(&app, Method::DELETE, PUBLIC_URL, Value::Null).await;
+        assert_eq!(forgotten["public_url"], Value::Null);
+        assert_eq!(forgotten["has_password"], true);
+        assert_eq!(from_there().await, StatusCode::FORBIDDEN);
     }
 
     #[test]

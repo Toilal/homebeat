@@ -1210,3 +1210,48 @@ test('the form stays open while it is being changed', async () => {
   await flushPromises()
   expect(isFolded()).toBe(true)
 })
+
+const shownPublicCode = () => app.find('[aria-label="QR code de l’adresse externe"]')
+
+test('an address from outside takes the place of the secure one in the code', async () => {
+  service.settings = { http_port: 8080, has_password: false, secure: filledIn }
+  service.https = working
+  await open('/parametres')
+  expect(shownCode().exists()).toBe(true)
+  expect(shownPublicCode().exists()).toBe(false)
+
+  const external = () => card('Adresse externe')
+  const save = async () => {
+    await external().get('form').trigger('submit')
+    await flushPromises()
+  }
+  service.answer = () => [422, [{ field: 'public_url', reason: 'invalid' }, { field: 'password', reason: 'missing' }]]
+  await external().get('input').setValue('http://a.b')
+  await save()
+  expect(external().text()).toContain('Donnez une adresse en https')
+  expect(external().text()).toContain('Donnez un mot de passe')
+
+  const public_url = 'https://home.example.net'
+  service.settings = { ...service.settings, has_password: true, public_url }
+  service.answer = () => [200, service.settings]
+  await external().get('input').setValue('home.example.net')
+  await external().get('input[type=password]').setValue('correct horse battery')
+  await save()
+  expect(service.asked.at(-1)).toEqual([
+    'PUT /api/settings/public-url',
+    { url: 'home.example.net', password: 'correct horse battery' },
+  ])
+  expect(external().get('input').element.value).toBe(public_url)
+  expect(external().find('input[type=password]').exists()).toBe(false)
+  expect(external().get('a').attributes('href')).toBe(public_url)
+  const { size } = encode(public_url, { ecc: 'M', border: 4 })
+  expect(shownPublicCode().attributes('viewBox')).toBe(`0 0 ${size} ${size}`)
+  expect(shownCode().exists()).toBe(false)
+  expect(secure().get('a').attributes('href')).toBe(working.address)
+
+  service.settings = { ...service.settings, public_url: null }
+  await click('Retirer')
+  expect(service.asked.at(-1)![0]).toBe('DELETE /api/settings/public-url')
+  expect(external().get('input').element.value).toBe('')
+  expect(shownCode().exists()).toBe(true)
+})

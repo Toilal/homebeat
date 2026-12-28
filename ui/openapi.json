@@ -211,6 +211,63 @@
         }
       }
     },
+    "/api/settings/public-url": {
+      "put": {
+        "summary": "Gives the address homebeat is opened with from outside",
+        "operationId": "set_public_url",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewPublicUrl"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The password is asked there",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Settings"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Nothing is changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Problem"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Forgets the address homebeat is opened with from outside",
+        "operationId": "forget_public_url",
+        "responses": {
+          "200": {
+            "description": "It is no longer kept",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Settings"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/settings/secure": {
       "put": {
         "summary": "Turns the secure access on, as given",
@@ -510,7 +567,8 @@
           "token",
           "port",
           "public_port",
-          "password"
+          "password",
+          "public_url"
         ]
       },
       "Https": {
@@ -622,6 +680,25 @@
             "type": "integer",
             "format": "int32",
             "minimum": 0
+          }
+        }
+      },
+      "NewPublicUrl": {
+        "type": "object",
+        "required": [
+          "url"
+        ],
+        "properties": {
+          "password": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Asked to those who come from there; without it, the one kept is used"
+          },
+          "url": {
+            "type": "string",
+            "description": "`https`, without a page"
           }
         }
       },
@@ -870,6 +947,13 @@
             "type": "integer",
             "format": "int32",
             "minimum": 0
+          },
+          "public_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Where homebeat is opened from outside, through something it does not manage"
           },
           "secure": {
             "oneOf": [

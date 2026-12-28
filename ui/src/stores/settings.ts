@@ -2,11 +2,14 @@ import { defineStore } from 'pinia'
 import { computed, ref, watchEffect } from 'vue'
 
 import {
+  forgetPublicUrl as dropPublicUrl,
   forgetToken,
   setHttpPort,
+  setPublicUrl,
   setSecure,
   settings as fetchSettings,
   turnSecureOff,
+  type NewPublicUrl,
   type NewSecureAccess,
   type Problem,
   type SecureAccess,
@@ -129,6 +132,10 @@ export const useSettingsStore = defineStore('settings', () => {
 
   const forget = () => change(forgetToken)
 
+  const savePublicUrl = (url: NewPublicUrl) => change(() => setPublicUrl(url))
+
+  const forgetPublicUrl = () => change(dropPublicUrl)
+
   return {
     settings,
     unreachable,
@@ -141,5 +148,7 @@ export const useSettingsStore = defineStore('settings', () => {
     saveSecure,
     turnOff,
     forget,
+    savePublicUrl,
+    forgetPublicUrl,
   }
 })

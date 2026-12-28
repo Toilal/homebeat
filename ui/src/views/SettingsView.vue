@@ -4,6 +4,7 @@ import { useTheme } from 'vuetify'
 
 import { signOut } from '../api/generated'
 import HttpAddress from '../components/HttpAddress.vue'
+import PublicAddress from '../components/PublicAddress.vue'
 import SecureAccess from '../components/SecureAccess.vue'
 import { retryWhile } from '../retry'
 import { useSettingsStore } from '../stores/settings'
@@ -83,6 +84,7 @@ const chosen = computed({
     :settings="settings.settings"
     class="mt-6"
   />
+  <PublicAddress v-if="settings.settings" :settings="settings.settings" class="mt-6" />
   <HttpAddress v-if="settings.settings" :settings="settings.settings" class="mt-6" />
   <v-card v-if="status.status?.signed_in" border flat class="mt-6">
     <v-card-text>

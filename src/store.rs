@@ -48,6 +48,7 @@ const MIGRATIONS: [&str; 3] = [
 const HTTP_PORT: &str = "http_port";
 const SECURE: &str = "secure";
 const PASSWORD: &str = "password";
+const PUBLIC_URL: &str = "public_url";
 const BOX_RULES: &str = "box_rules";
 
 const VERSION: i64 = MIGRATIONS.len().cast_signed() as i64;
@@ -147,6 +148,7 @@ impl Store {
             http_port: self.setting(HTTP_PORT)?.unwrap_or(default.http_port),
             secure: self.setting(SECURE)?.flatten(),
             password: self.setting(PASSWORD)?.flatten(),
+            public_url: self.setting(PUBLIC_URL)?.flatten(),
         })
     }
 
@@ -175,6 +177,7 @@ impl Store {
             (HTTP_PORT, serde_json::to_string(&settings.http_port)),
             (SECURE, serde_json::to_string(&settings.secure)),
             (PASSWORD, serde_json::to_string(&settings.password)),
+            (PUBLIC_URL, serde_json::to_string(&settings.public_url)),
         ];
         let error = |error: rusqlite::Error| error.to_string();
         let transaction = self.connection.transaction().map_err(error)?;
@@ -265,7 +268,7 @@ mod tests {
     use super::*;
     use crate::{
         access::Password,
-        settings::{Dns, tests::secure},
+        settings::{Dns, PublicUrl, tests::secure},
     };
 
     fn device() -> Device {
@@ -311,6 +314,7 @@ mod tests {
             http_port: 81,
             secure: Some(secure(Dns::Desec, "home.example.org", None, Some("t"))),
             password: Some(Password::new("correct horse battery").unwrap()),
+            public_url: Some(PublicUrl::parse("https://home.example.net").unwrap()),
         };
         store.save_settings(&settings, false).unwrap();
         assert_eq!(store.settings(), Ok(settings));

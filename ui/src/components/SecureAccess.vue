@@ -64,18 +64,20 @@ watch(works, async (now) => {
           <p>
             <a :href="https.address" class="text-primary">{{ https.address }}</a>
           </p>
-          <QrCode
-            :text="https.address"
-            label="QR code de l’adresse sécurisée"
-            class="qr d-block my-2"
-          />
-          <p class="mb-4">
-            {{
-              https.internet
-                ? "Scannez ce code avec un téléphone pour y ouvrir homebeat."
-                : "Scannez ce code avec un téléphone connecté au réseau de la maison pour y ouvrir homebeat."
-            }}
-          </p>
+          <template v-if="!settings?.public_url">
+            <QrCode
+              :text="https.address"
+              label="QR code de l’adresse sécurisée"
+              class="qr d-block my-2"
+            />
+            <p class="mb-4">
+              {{
+                https.internet
+                  ? "Scannez ce code avec un téléphone pour y ouvrir homebeat."
+                  : "Scannez ce code avec un téléphone connecté au réseau de la maison pour y ouvrir homebeat."
+              }}
+            </p>
+          </template>
         </template>
         <p v-else-if="!https.expires && !https.failures.length">
           Certificat en cours d’obtention…

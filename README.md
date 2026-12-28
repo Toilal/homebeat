@@ -93,6 +93,16 @@ To know:
   going back to home only; one set by hand is to remove by hand. Until then, homebeat refuses those
   who come from a public address.
 
+## Open it by an address of your own
+
+When a proxy of yours, or another service, already leads an `https` address to homebeat, give it
+as « Adresse externe » in « Paramètres », such as `https://homebeat.example.org`. The QR code then
+leads there, and the password of the home is asked to those who come from there.
+
+The proxy must give homebeat the name that was asked, or say who it speaks for: Caddy and Traefik
+do; nginx needs `proxy_set_header Host $host;`. Otherwise homebeat takes those who come through
+it for people of the home, and **asks them no password**.
+
 ## Install it on a phone
 
 Open its `https` address on the phone: the settings page, « Paramètres », shows a QR code of it to

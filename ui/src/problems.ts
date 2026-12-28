@@ -24,6 +24,10 @@ const TEXTS: Record<Field | 'alias', Partial<Record<Reason, string>>> = {
     same_port: 'L’autre adresse de homebeat a déjà ce port.',
   },
   public_port: { invalid: 'Un port va de 1 à 65535.' },
+  public_url: {
+    missing: 'Donnez une adresse.',
+    invalid: 'Donnez une adresse en https, sans page, comme https://homebeat.example.org.',
+  },
   password: {
     missing: 'Donnez un mot de passe : sans lui, homebeat ne s’ouvre pas à internet.',
     invalid: 'Un mot de passe a de 12 à 200 caractères.',

@@ -18,7 +18,9 @@ use crate::{
     access::Password,
     home::Home,
     https::{self, DESEC, NoDomains},
-    settings::{Dns, Field, Https, Problem, Reach, Reason, Secure, Settings, Token, everywhere},
+    settings::{
+        Dns, Field, Https, Problem, PublicUrl, Reach, Reason, Secure, Settings, Token, everywhere,
+    },
     web,
 };
 
@@ -124,22 +126,13 @@ impl Control {
         {
             problems.push(Field::Port.is(reason));
         }
-        match &password {
-            Some(typed) if !Password::can_be(typed) => {
-                problems.push(Field::Password.is(Reason::Invalid));
-            }
-            None if secure.reach == Reach::Internet && settings.password.is_none() => {
-                problems.push(Field::Password.is(Reason::Missing));
-            }
-            _ => {}
-        }
+        let is_needed = secure.reach == Reach::Internet;
+        problems.extend(wrong_password(password.as_deref(), is_needed, &settings));
         if !problems.is_empty() {
             return Err(Refused::Problems(problems));
         }
         if let Some(typed) = password {
-            let password = spawn_blocking(move || Password::new(&typed)).await;
-            let password = password.map_err(|error| Refused::Failed(error.to_string()))?;
-            settings.password = Some(password.map_err(Refused::Failed)?);
+            settings.password = Some(hashed(typed).await?);
         }
         settings.secure = Some(secure);
         self.save(settings).await?;
@@ -196,6 +189,37 @@ impl Control {
     /// Over `http`, only as long as there is nothing better.
     fn takes_a_token(&self, over_https: bool) -> bool {
         over_https || self.home.working_https().is_none()
+    }
+
+    /// Where homebeat is opened from outside. The password is asked there: without one, the one
+    /// kept is used.
+    pub async fn set_public_url(
+        &self,
+        typed: &str,
+        password: Option<String>,
+    ) -> Result<(), Refused> {
+        let _changing = self.changing.lock().await;
+        let mut settings = self.home.settings();
+        let mut problems = Vec::new();
+        let url = PublicUrl::parse(typed)
+            .map_err(|reason| problems.push(Field::PublicUrl.is(reason)))
+            .ok();
+        problems.extend(wrong_password(password.as_deref(), true, &settings));
+        if !problems.is_empty() {
+            return Err(Refused::Problems(problems));
+        }
+        if let Some(typed) = password {
+            settings.password = Some(hashed(typed).await?);
+        }
+        settings.public_url = url;
+        self.save(settings).await
+    }
+
+    pub async fn forget_public_url(&self) -> Result<(), Refused> {
+        let _changing = self.changing.lock().await;
+        let mut settings = self.home.settings();
+        settings.public_url = None;
+        self.save(settings).await
     }
 
     pub async fn turn_secure_off(&self) -> Result<(), Refused> {
@@ -256,6 +280,22 @@ impl Control {
 fn kept_token(settings: &Settings, dns: Dns) -> Option<Token> {
     let kept = settings.secure.as_ref().filter(|kept| kept.dns == dns);
     kept.and_then(|kept| kept.token.clone())
+}
+
+fn wrong_password(typed: Option<&str>, is_needed: bool, settings: &Settings) -> Option<Problem> {
+    let reason = match typed {
+        Some(typed) if !Password::can_be(typed) => Reason::Invalid,
+        None if is_needed && settings.password.is_none() => Reason::Missing,
+        _ => return None,
+    };
+    Some(Field::Password.is(reason))
+}
+
+async fn hashed(typed: String) -> Result<Password, Refused> {
+    spawn_blocking(move || Password::new(&typed))
+        .await
+        .map_err(|error| Refused::Failed(error.to_string()))?
+        .map_err(Refused::Failed)
 }
 
 fn wanted(settings: &Settings) -> Option<Https> {
