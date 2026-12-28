@@ -11,7 +11,7 @@ use utoipa::ToSchema;
 use crate::{
     access::{Key, Password},
     device::{Device, Found},
-    gateway::Rule,
+    gateway::{Held, Rule},
     https::Https,
     settings::Settings,
     store::Store,
@@ -275,6 +275,15 @@ impl Home {
             inner.rule = rule;
             self.changed();
         }
+    }
+
+    /// Those homebeat set on the box, even before it last started
+    pub fn box_rules(&self) -> Result<Vec<Held>, String> {
+        self.lock().store.box_rules()
+    }
+
+    pub fn save_box_rules(&self, rules: &[Held]) -> Result<(), String> {
+        self.lock().store.save_box_rules(rules)
     }
 
     /// The `https` address, when browsers can use it in place of the `http` one.

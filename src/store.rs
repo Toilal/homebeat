@@ -11,6 +11,7 @@ use serde::de::DeserializeOwned;
 use crate::{
     access::Key,
     device::{Category, Device, Kind},
+    gateway::Held,
     settings::Settings,
 };
 
@@ -47,6 +48,7 @@ const MIGRATIONS: [&str; 3] = [
 const HTTP_PORT: &str = "http_port";
 const SECURE: &str = "secure";
 const PASSWORD: &str = "password";
+const BOX_RULES: &str = "box_rules";
 
 const VERSION: i64 = MIGRATIONS.len().cast_signed() as i64;
 
@@ -191,6 +193,22 @@ impl Store {
                 .map_err(error)?;
         }
         transaction.commit().map_err(error)
+    }
+
+    /// Those homebeat set on the box.
+    pub fn box_rules(&self) -> std::result::Result<Vec<Held>, String> {
+        Ok(self.setting(BOX_RULES)?.unwrap_or_default())
+    }
+
+    pub fn save_box_rules(&self, rules: &[Held]) -> std::result::Result<(), String> {
+        let rules = serde_json::to_string(rules).map_err(|error| error.to_string())?;
+        self.connection
+            .execute(
+                "INSERT OR REPLACE INTO setting (name, value) VALUES (?1, ?2)",
+                (BOX_RULES, rules),
+            )
+            .map(drop)
+            .map_err(|error| error.to_string())
     }
 
     /// The devices signed in, and when each was last used.

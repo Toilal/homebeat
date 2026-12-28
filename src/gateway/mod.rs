@@ -13,7 +13,7 @@ use std::{
     time::Duration,
 };
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::{
     sync::watch,
     time::{Instant, sleep},
@@ -71,7 +71,7 @@ fn refused(detail: String) -> Rule {
 }
 
 /// What the box is asked for.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Wanted {
     public_port: u16,
     port: u16,
@@ -93,15 +93,15 @@ impl Wanted {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 enum Protocol {
     Upnp,
     NatPmp,
 }
 
 /// A rule homebeat set, until it is removed.
-#[derive(Clone, Debug, PartialEq)]
-struct Held {
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Held {
     wanted: Wanted,
     /// Where it leads
     address: Ipv4Addr,
@@ -209,7 +209,14 @@ async fn follow_on(
     let mut changes = home.subscribe();
     let mut asked = None;
     // Each with when it was last known to be there.
-    let mut held: Vec<(Held, Instant)> = Vec::new();
+    let mut saved = home.box_rules().unwrap_or_else(|error| {
+        eprintln!("box: the rules homebeat set are not known: {error}");
+        Vec::new()
+    });
+    let mut held: Vec<_> = saved
+        .iter()
+        .map(|rule| (rule.clone(), Instant::now()))
+        .collect();
     while changes.borrow().is_some() {
         let wanted = settings.borrow_and_update().as_ref().and_then(Wanted::by);
         if wanted != asked {
@@ -235,6 +242,13 @@ async fn follow_on(
                 held.retain(|(rule, _)| rule.wanted.public_port != wanted.public_port);
             }
             home.set_rule(Some(rule));
+        }
+        if !held.iter().map(|(rule, _)| rule).eq(&saved) {
+            let now: Vec<_> = held.iter().map(|(rule, _)| rule.clone()).collect();
+            match home.save_box_rules(&now) {
+                Ok(()) => saved = now,
+                Err(error) => eprintln!("box: cannot save the rules homebeat set: {error}"),
+            }
         }
         let has_to_look = asked.is_some() || !held.is_empty();
         tokio::select! {
