@@ -307,6 +307,14 @@ mod tests {
             store.save_settings(&settings).unwrap();
             assert_eq!(holds(), token.is_some());
         }
+        // A shorter value leaves most of the one before it as it was.
+        let settings = Settings {
+            secure: Some(secure(Dns::Desec, "a.example.org", None, Some(&secret))),
+            ..Settings::default()
+        };
+        store.save_settings(&settings).unwrap();
+        store.save_settings(&Settings::default()).unwrap();
+        assert!(!holds());
     }
 
     #[test]
