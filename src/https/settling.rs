@@ -117,10 +117,13 @@ fn query(id: [u8; 2], name: &str) -> Vec<u8> {
 fn values(query: &[u8], answer: &[u8]) -> Option<Vec<Vec<u8>>> {
     let (header, mut rest) = answer.split_at_checked(HEADER)?;
     let is_answer = header[2] & 0x80 != 0;
+    // A resolver put in the way by the network answers without it.
+    let has_authority = header[2] & 0x04 != 0;
     let is_cut = header[2] & 0x02 != 0;
     let question = take(&mut rest, query.len() - HEADER)?;
     if header[..2] != query[..2]
         || !is_answer
+        || !has_authority
         || is_cut
         || !question.eq_ignore_ascii_case(&query[HEADER..])
     {
@@ -259,10 +262,17 @@ pub mod tests {
             let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
             socket.local_addr().unwrap().to_string()
         };
+        let resolver = name_server(|query| {
+            let mut answer = answer(query, &["new"]);
+            answer[2] = 0x80;
+            vec![answer]
+        })
+        .await;
         let unknown = "homebeat.invalid:53".to_owned();
         for (name_server, margin) in [
             (silent, Duration::ZERO),
             (closed, Duration::ZERO),
+            (resolver, Duration::ZERO),
             (unknown, Duration::ZERO),
             (has_it, Duration::from_secs(60)),
         ] {
@@ -308,6 +318,7 @@ pub mod tests {
         };
         for (what, answer) in [
             ("cut", changed(2, 0x86)),
+            ("without authority", changed(2, 0x80)),
             ("another query", changed(1, 3)),
             ("another name", changed(HEADER + 1, b'x')),
             (
