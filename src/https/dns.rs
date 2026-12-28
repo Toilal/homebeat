@@ -97,7 +97,7 @@ impl Dns {
         let mut published = self.published.lock().await;
         *published = Some(value.to_owned());
         let written = self.write_challenge(value).await;
-        if written.is_err() {
+        if written.as_ref().is_err_and(|error| !error.is_in_doubt) {
             *published = None;
         }
         written
@@ -108,7 +108,7 @@ impl Dns {
         let mut published = self.published.lock().await;
         let Some(value) = &*published else { return };
         if let Err(error) = self.clear_challenge(value).await {
-            eprintln!("https: the challenge stays published: {}", error.message);
+            eprintln!("https: the challenge may stay published: {}", error.message);
         }
         *published = None;
     }
@@ -178,6 +178,7 @@ impl Dns {
         };
         Err(Error {
             retry_after: retry_after(&headers),
+            is_in_doubt: status.is_server_error(),
             ..Error::new(refusal)
         })
     }
@@ -202,6 +203,7 @@ impl Dns {
         Err(Error {
             retry_after: retry_after(&headers),
             is_refusal,
+            is_in_doubt: status.is_server_error(),
             ..Error::new(refusal)
         })
     }
@@ -217,6 +219,7 @@ impl Dns {
             .unwrap_or_else(|_| Err(Error::new(format!("{service} does not answer"))));
         answer.map_err(|error| Error {
             message: self.redact(&error.message),
+            is_in_doubt: true,
             ..error
         })
     }

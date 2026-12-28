@@ -107,6 +107,8 @@ struct Error {
     retry_after: Option<Duration>,
     /// It will be the same until something is changed
     is_refusal: bool,
+    /// What was asked may be done all the same
+    is_in_doubt: bool,
 }
 
 impl Error {
@@ -115,6 +117,7 @@ impl Error {
             message: message.to_string(),
             retry_after: None,
             is_refusal: false,
+            is_in_doubt: false,
         }
     }
 }
