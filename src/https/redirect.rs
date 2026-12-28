@@ -4,13 +4,13 @@ use std::{
     io::{self, ErrorKind},
     pin::Pin,
     sync::Arc,
-    task::{Context, Poll},
     time::Duration,
 };
 
 use axum::{
-    Router,
+    Extension, Router,
     http::{Uri, header::CONNECTION},
+    middleware::AddExtension,
     response,
 };
 use axum_server::{
@@ -22,12 +22,10 @@ use hyper_util::{
     server::conn::auto::Builder,
     service::TowerToHyperService,
 };
-use tokio::{
-    io::{AsyncRead, AsyncWrite, ReadBuf},
-    net::TcpStream,
-    sync::{OwnedSemaphorePermit, Semaphore},
-    time::timeout,
-};
+use tokio::{net::TcpStream, time::timeout};
+use tower::Layer;
+
+use super::places::{Closable, Place, Places};
 
 /// The first byte of a TLS connection.
 const HANDSHAKE: u8 = 0x16;
@@ -38,14 +36,13 @@ pub struct Redirect {
     tls: RustlsAcceptor,
     pages: Router,
     limit: Duration,
-    /// How many connections can still be opened
-    left: Arc<Semaphore>,
+    places: Arc<Places>,
 }
 
 impl Redirect {
-    /// `limit` is how long a connection has to say what it wants. Past `connections` at once,
-    /// the next ones are closed: a stranger could otherwise take all the memory.
-    pub fn new(tls: RustlsConfig, address: String, limit: Duration, connections: usize) -> Self {
+    /// `limit` is how long a connection has to say what it wants, `strangers` how many can be
+    /// open before the password.
+    pub fn new(tls: RustlsConfig, address: String, limit: Duration, strangers: usize) -> Self {
         let pages = Router::new().fallback(async move |uri: Uri| {
             let location = location(&address, &uri);
             let redirect = response::Redirect::temporary(&location);
@@ -55,14 +52,14 @@ impl Redirect {
             tls: RustlsAcceptor::new(tls),
             pages,
             limit,
-            left: Arc::new(Semaphore::new(connections)),
+            places: Places::new(strangers),
         }
     }
 }
 
 impl<S: Send + 'static> Accept<TcpStream, S> for Redirect {
-    type Stream = Counted<<RustlsAcceptor as Accept<TcpStream, S>>::Stream>;
-    type Service = <RustlsAcceptor as Accept<TcpStream, S>>::Service;
+    type Stream = Closable<<RustlsAcceptor as Accept<TcpStream, S>>::Stream>;
+    type Service = AddExtension<<RustlsAcceptor as Accept<TcpStream, S>>::Service, Place>;
     type Future = Pin<Box<dyn Future<Output = io::Result<(Self::Stream, Self::Service)>> + Send>>;
 
     fn accept(&self, stream: TcpStream, service: S) -> Self::Future {
@@ -70,18 +67,17 @@ impl<S: Send + 'static> Accept<TcpStream, S> for Redirect {
             tls,
             pages,
             limit,
-            left,
+            places,
         } = self.clone();
+        let (place, mut closing) = places.take();
         let opening = async move {
-            let permit = left.try_acquire_owned().map_err(io::Error::other)?;
             let mut first = [0];
             if stream.peek(&mut first).await? == 0 {
                 return Err(ErrorKind::UnexpectedEof.into());
             }
             if first[0] == HANDSHAKE {
                 let (stream, service) = tls.accept(stream, service).await?;
-                let _permit = permit;
-                return Ok((Counted { stream, _permit }, service));
+                return Ok((stream, Extension(place).layer(service)));
             }
             let server = Builder::new(TokioExecutor::new()).http1_only();
             let answer =
@@ -89,41 +85,13 @@ impl<S: Send + 'static> Accept<TcpStream, S> for Redirect {
             let _ = answer.await;
             Err(io::Error::other("plain http"))
         };
-        Box::pin(async move { timeout(limit, opening).await? })
-    }
-}
-
-/// Among those open, until it is closed.
-pub struct Counted<T> {
-    stream: T,
-    _permit: OwnedSemaphorePermit,
-}
-
-impl<T: AsyncRead + Unpin> AsyncRead for Counted<T> {
-    fn poll_read(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &mut ReadBuf<'_>,
-    ) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.stream).poll_read(cx, buf)
-    }
-}
-
-impl<T: AsyncWrite + Unpin> AsyncWrite for Counted<T> {
-    fn poll_write(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &[u8],
-    ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.stream).poll_write(cx, buf)
-    }
-
-    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.stream).poll_flush(cx)
-    }
-
-    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.stream).poll_shutdown(cx)
+        Box::pin(async move {
+            let (stream, service) = tokio::select! {
+                () = &mut closing => return Err(ErrorKind::ConnectionAborted.into()),
+                opened = timeout(limit, opening) => opened??,
+            };
+            Ok((Closable::new(stream, closing), service))
+        })
     }
 }
 

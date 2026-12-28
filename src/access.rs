@@ -13,7 +13,10 @@ use ring::{
     rand::{SecureRandom, SystemRandom},
 };
 use serde::{Deserialize, Serialize};
-use tokio::{sync::Mutex, task::spawn_blocking};
+use tokio::{
+    sync::{Mutex, Semaphore},
+    task::spawn_blocking,
+};
 
 use crate::home::Home;
 
@@ -25,6 +28,10 @@ const FIRST_WAIT: Duration = Duration::from_secs(60);
 /// Times the wait doubles, at most: up to about an hour
 const DOUBLINGS: u32 = 6;
 const LONGEST_WAIT: Duration = Duration::from_secs(3600);
+/// Tries at once, the one looked at included: each holds what was typed until its turn.
+const AT_ONCE: usize = 8;
+/// When there are more
+const BUSY: Duration = Duration::from_secs(10);
 
 /// The password of the home, which cannot be read back.
 #[derive(Clone, Deserialize, PartialEq, Serialize)]
@@ -108,6 +115,8 @@ pub struct Access {
     home: Arc<Home>,
     /// Held while a password is checked: one at a time, or tries would fill the processor.
     tries: Arc<Mutex<Tries>>,
+    /// How many more can wait for it
+    turns: Arc<Semaphore>,
     first_wait: Duration,
 }
 
@@ -124,15 +133,19 @@ impl Access {
         Self {
             home,
             tries: Arc::default(),
+            turns: Arc::new(Semaphore::new(AT_ONCE)),
             first_wait: FIRST_WAIT,
         }
     }
 
     /// Gives what the device has to hold from now on.
     pub async fn sign_in(&self, typed: String) -> Result<String, Refused> {
+        let turn = self.turns.clone().try_acquire_owned();
+        let turn = turn.map_err(|_| Refused::Wait(BUSY))?;
         let (home, tries, first_wait) = (self.home.clone(), self.tries.clone(), self.first_wait);
         // Goes on when the device leaves: the try counts, and the next one waits for its end.
         let trying = tokio::spawn(async move {
+            let _turn = turn;
             let mut tries = tries.lock_owned().await;
             let password = home.settings().password;
             if tries.of != password {
@@ -193,6 +206,19 @@ pub mod tests {
         let password = Some(Password::new(PASSWORD).unwrap());
         home.save_settings(Settings {
             password,
+            ..home.settings()
+        })
+        .unwrap();
+    }
+
+    /// One that takes a while to check, and that nothing typed is.
+    pub fn with_slow_password(home: &Home) {
+        let password = Password {
+            rounds: NonZeroU32::new(300_000).unwrap(),
+            ..Password::new(PASSWORD).unwrap()
+        };
+        home.save_settings(Settings {
+            password: Some(password),
             ..home.settings()
         })
         .unwrap();
@@ -261,6 +287,23 @@ pub mod tests {
         }
         let refused = try_with(&access, PASSWORD).await;
         assert!(matches!(refused, Err(Refused::Wait(_))), "{refused:?}");
+    }
+
+    #[tokio::test]
+    async fn tries_do_not_pile_up_behind_devices_that_left() {
+        let access = access(FIRST_WAIT);
+        let checking = access.tries.lock().await;
+        for _ in 0..AT_ONCE {
+            let left = tokio::time::timeout(Duration::ZERO, try_with(&access, PASSWORD));
+            assert!(left.await.is_err(), "it does not wait");
+        }
+        for _ in 0..3 {
+            let refused = tokio::time::timeout(BUSY, try_with(&access, PASSWORD));
+            assert_eq!(refused.await, Ok(Err(Refused::Wait(BUSY))));
+        }
+        drop(checking);
+        drop(access.turns.acquire_many(8).await.unwrap());
+        try_with(&access, PASSWORD).await.unwrap();
     }
 
     #[tokio::test]

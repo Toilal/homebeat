@@ -3,6 +3,7 @@
 mod acme;
 mod certificate;
 mod dns;
+mod places;
 mod redirect;
 #[cfg(test)]
 mod tests;
@@ -33,7 +34,7 @@ use tokio::{
 };
 use utoipa::ToSchema;
 
-pub use self::certificate::file;
+pub use self::{certificate::file, places::Place};
 use self::{
     certificate::{Certificate, Saved},
     dns::Dns,
@@ -129,8 +130,8 @@ struct Services {
     address: Duration,
     /// For a connection to say what it wants.
     opening: Duration,
-    /// Open at once
-    connections: usize,
+    /// How many connections those not let in can hold
+    strangers: usize,
 }
 
 impl Services {
@@ -155,7 +156,7 @@ impl Services {
             certificate: 12 * 60 * MINUTE,
             address: 5 * MINUTE,
             opening: Duration::from_secs(10),
-            connections: 128,
+            strangers: 64,
         }
     }
 
@@ -642,7 +643,7 @@ async fn serve(
             tls.clone(),
             status.address.clone(),
             services.opening,
-            services.connections,
+            services.strangers,
         );
         axum_server::from_tcp(listener)?
             .acceptor(acceptor)

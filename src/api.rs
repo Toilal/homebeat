@@ -21,6 +21,7 @@ use utoipa::ToSchema;
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 use self::session::Visitor;
+pub use self::session::make_room;
 use crate::{
     access::Access,
     control::Control,
