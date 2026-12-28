@@ -113,6 +113,8 @@ pub struct Access {
 
 #[derive(Default)]
 struct Tries {
+    /// Another password starts afresh.
+    of: Option<Password>,
     wrong: u32,
     until: Option<Instant>,
 }
@@ -132,6 +134,13 @@ impl Access {
         // Goes on when the device leaves: the try counts, and the next one waits for its end.
         let trying = tokio::spawn(async move {
             let mut tries = tries.lock_owned().await;
+            let password = home.settings().password;
+            if tries.of != password {
+                *tries = Tries {
+                    of: password,
+                    ..Tries::default()
+                };
+            }
             let left = tries
                 .until
                 .map(|until| until.saturating_duration_since(Instant::now()));
@@ -141,7 +150,7 @@ impl Access {
             let checked = spawn_blocking(move || check(&home, &typed)).await;
             let checked = checked.unwrap_or_else(|error| Err(Refused::Failed(error.to_string())));
             match checked {
-                Ok(_) => *tries = Tries::default(),
+                Ok(_) => (tries.wrong, tries.until) = (0, None),
                 Err(Refused::Wrong) => {
                     tries.wrong += 1;
                     if let Some(more) = tries.wrong.checked_sub(TRIES) {
@@ -252,6 +261,16 @@ pub mod tests {
         }
         let refused = try_with(&access, PASSWORD).await;
         assert!(matches!(refused, Err(Refused::Wait(_))), "{refused:?}");
+    }
+
+    #[tokio::test]
+    async fn another_password_is_not_made_to_wait_for_the_one_before() {
+        let access = access(FIRST_WAIT);
+        for _ in 0..TRIES {
+            assert_eq!(try_with(&access, "wrong").await, Err(Refused::Wrong));
+        }
+        with_password(&access.home);
+        try_with(&access, PASSWORD).await.unwrap();
     }
 
     #[test]
