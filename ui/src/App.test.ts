@@ -403,6 +403,35 @@ test('another name gives the simple address until its certificate is there', asy
   expect(app.find(`a[href="http://${location.hostname}:8080/parametres"]`).exists()).toBe(true)
 })
 
+test('from the internet, the simple address is the one of the machine', async () => {
+  service.https = {
+    address: `https://${location.hostname}`,
+    expires: 4_000_000_000,
+    failures: [],
+    internet: {
+      public_address: '203.0.113.1',
+      public_port: 443,
+      local_address: '192.0.2.7',
+      local_port: 8443,
+    },
+  }
+  const secure = { ...filledIn, name: location.hostname, reach: 'internet' } as const
+  service.settings = { http_port: 8080, has_password: true, secure }
+  await open('/parametres')
+  service.settings = { http_port: 8090, has_password: true, secure }
+  service.answer = () => [200, service.settings]
+  await field('Port de l’accès simple').setValue('8090')
+  await card('Accès simple').get('form').trigger('submit')
+  await flushPromises()
+  const link = 'a[href="http://192.0.2.7:8090/parametres"]'
+  expect(app.find(link).exists()).toBe(true)
+
+  service.https = undefined
+  tellChange()
+  await flushPromises()
+  expect(app.find(link).exists()).toBe(true)
+})
+
 test('the secure access is turned off, then its token forgotten', async () => {
   service.settings = { http_port: 8080, has_password: false, secure: filledIn }
   await open('/parametres')

@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { ref } from 'vue'
+import { computed, ref, watchEffect } from 'vue'
 
 import {
   forgetToken,
@@ -31,8 +31,24 @@ export const useSettingsStore = defineStore('settings', () => {
   const saving = ref(false)
   const error = ref('')
   /** Where to open homebeat after a change that moved it: at once, or `later` in place of `now`. */
-  const moved = ref<{ now: string; later?: string }>()
+  const move = ref<{ now?: string; later?: string }>()
   const status = useStatusStore()
+  /** Kept once the secure access is off: the page may still be open there. */
+  const localAddress = ref<string>()
+  watchEffect(() => {
+    localAddress.value = status.status?.https?.internet?.local_address ?? localAddress.value
+  })
+  /** From the internet, the name leads to the box, which never opens the `http` port. */
+  const httpAddress = computed(() => {
+    if (!settings.value) return ''
+    const { forced_port, http_port, secure } = settings.value
+    const isByName = location.protocol === 'https:' || location.hostname === secure?.name
+    const host = (isByName && localAddress.value) || location.hostname
+    return addressOf('http', host, forced_port ?? http_port)
+  })
+  const moved = computed(
+    () => move.value && { ...move.value, now: move.value.now ?? httpAddress.value },
+  )
   const start = latest()
 
   async function load() {
@@ -52,7 +68,7 @@ export const useSettingsStore = defineStore('settings', () => {
   /** Gives what is wrong in the fields, or none once it is done. */
   async function change(
     action: () => Promise<Settings>,
-    move: (before: Settings, after: Settings) => typeof moved.value = () => moved.value,
+    movedBy: (before: Settings, after: Settings) => typeof move.value = () => move.value,
   ): Promise<Problem[] | undefined> {
     const before = settings.value
     if (saving.value || !before) return []
@@ -63,7 +79,7 @@ export const useSettingsStore = defineStore('settings', () => {
       // An answer asked for before the change would bring the old settings back.
       start()
       settings.value = after
-      moved.value = move(before, after)
+      move.value = movedBy(before, after)
       return undefined
     } catch (cause) {
       if (cause instanceof ApiError && cause.status === 422) return JSON.parse(cause.body)
@@ -74,16 +90,13 @@ export const useSettingsStore = defineStore('settings', () => {
     }
   }
 
-  const httpAddress = ({ forced_port, http_port }: Settings) =>
-    addressOf('http', location.hostname, forced_port ?? http_port)
+  const httpPort = ({ forced_port, http_port }: Settings) => forced_port ?? http_port
 
   const saveHttpPort = (port: number) =>
     change(
       () => setHttpPort({ port }),
       (before, after) =>
-        httpAddress(before) === httpAddress(after)
-          ? moved.value
-          : { now: httpAddress(after) },
+        httpPort(before) === httpPort(after) ? move.value : {},
     )
 
   function saveSecure(secure: NewSecureAccess) {
@@ -95,19 +108,17 @@ export const useSettingsStore = defineStore('settings', () => {
         if (!before?.on || !after) return
         const isSameName = before.name === after.name
         const address = addressOfSecure(after)
-        if (address === addressOfSecure(before)) return moved.value
+        if (address === addressOfSecure(before)) return move.value
         // Only a certificate there already opens it at once.
         return hadCertificate && isSameName && before.staging === after.staging
           ? { now: address }
-          : { now: httpAddress(now), later: address }
+          : { later: address }
       },
     )
   }
 
   const turnOff = () =>
-    change(turnSecureOff, (_before, after) =>
-      location.protocol === 'https:' ? { now: httpAddress(after) } : undefined,
-    )
+    change(turnSecureOff, () => (location.protocol === 'https:' ? {} : undefined))
 
   const forget = () => change(forgetToken)
 
