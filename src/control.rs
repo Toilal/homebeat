@@ -377,11 +377,11 @@ pub mod tests {
         drop(changing);
 
         let start = Instant::now();
-        while TcpStream::connect(("127.0.0.1", new)).await.is_err() {
+        while control.home.settings().http_port != new {
             assert!(start.elapsed() < CLOSING, "the change was dropped");
             sleep(Duration::from_millis(5)).await;
         }
-        assert_eq!(control.home.settings().http_port, new);
+        assert!(ask(new, "GET", "/health", "").await.contains("200 OK"));
         control.home.close();
         server.await.unwrap().unwrap();
     }
