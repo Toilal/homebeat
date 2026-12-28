@@ -18,6 +18,12 @@ retryWhile(
   computed(() => settings.unreachable),
   settings.load,
 )
+const CONDITIONS = {
+  certificate: 'une fois son certificat obtenu, dans quelques minutes',
+  rule: 'une fois que la règle de la box y mène, et jusqu’à une heure après si le nom doit suivre',
+  name: 'd’ici une heure, le temps que le nom suive',
+}
+
 const signingOutFailed = ref(false)
 async function leave() {
   signingOutFailed.value = false
@@ -57,8 +63,9 @@ const chosen = computed({
   </v-alert>
   <v-alert v-if="settings.moved" type="info" variant="tonal" class="any-wrap mt-6">
     <p v-if="settings.moved.later">
-      L’accès sécurisé s’ouvrira à l’adresse {{ settings.moved.later }} une fois son certificat
-      obtenu, dans quelques minutes. D’ici là, suivez-le à l’adresse
+      L’accès sécurisé s’ouvrira à l’adresse {{ settings.moved.later }}
+      {{ CONDITIONS[settings.moved.once ?? 'certificate'] }}. D’ici là, ouvrez homebeat, de la
+      maison, à l’adresse
       <a :href="`${settings.moved.now}/parametres`">{{ settings.moved.now }}</a>.
     </p>
     <p v-else>
