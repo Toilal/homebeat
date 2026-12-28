@@ -296,7 +296,10 @@ async fn run_with(
             } => return,
             limit = limit => limit,
         };
-        let _ = timeout_at(limit, dns.remove_challenge()).await;
+        let removed = timeout_at(limit, dns.remove_challenge()).await;
+        if removed.is_err() {
+            eprintln!("https: the challenge may stay published: no answer before the end");
+        }
     };
     let stop = async {
         stop.await;
