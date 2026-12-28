@@ -7,7 +7,7 @@ use std::{
 
 use tokio::{net::UdpSocket, time::timeout};
 
-use super::{LEASE, Rule, RuleState, Wanted, refused};
+use super::{Held, LEASE, Protocol, Rule, RuleState, Wanted, refused};
 use crate::https::is_public;
 
 const ADDRESS: u8 = 0;
@@ -19,7 +19,20 @@ const WAITS: [Duration; 3] = [
     Duration::from_secs(1),
 ];
 
-pub async fn open(gateway: SocketAddr, wanted: &Wanted) -> Rule {
+pub async fn open(gateway: SocketAddr, wanted: &Wanted, address: Ipv4Addr) -> (Rule, Option<Held>) {
+    let rule = lead(gateway, wanted).await;
+    let is_there = rule.state == RuleState::Set;
+    let held = is_there.then(|| Held {
+        wanted: wanted.clone(),
+        address,
+        by: Protocol::NatPmp,
+        called: String::new(),
+        ends: true,
+    });
+    (rule, held)
+}
+
+async fn lead(gateway: SocketAddr, wanted: &Wanted) -> Rule {
     let Some((result, answer)) = ask::<4>(gateway, &[0, ADDRESS]).await else {
         return RuleState::NoAnswer.rule();
     };

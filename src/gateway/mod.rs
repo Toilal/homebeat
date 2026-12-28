@@ -14,7 +14,10 @@ use std::{
 };
 
 use serde::Serialize;
-use tokio::{sync::watch, time::sleep};
+use tokio::{
+    sync::watch,
+    time::{Instant, sleep},
+};
 use utoipa::ToSchema;
 
 use crate::{
@@ -90,6 +93,41 @@ impl Wanted {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Protocol {
+    Upnp,
+    NatPmp,
+}
+
+/// A rule homebeat set, until it is removed.
+#[derive(Clone, Debug, PartialEq)]
+struct Held {
+    wanted: Wanted,
+    /// Where it leads
+    address: Ipv4Addr,
+    /// Only the one that set it knows it well enough to remove it
+    by: Protocol,
+    /// The description the box gives it, which may not be the one it was asked
+    called: String,
+    /// Whether it does so by itself, when nobody renews it
+    ends: bool,
+}
+
+impl Held {
+    /// Whether the box has only one of the two.
+    fn is_same_entry(&self, other: &Self) -> bool {
+        let by_pmp = [self.by, other.by] == [Protocol::NatPmp; 2];
+        self.wanted.public_port == other.wanted.public_port
+            || by_pmp && self.wanted.port == other.wanted.port
+    }
+
+    /// Whether setting that one takes its place, without removing it first.
+    fn gives_way_to(&self, wanted: &Wanted) -> bool {
+        self.wanted.public_port == wanted.public_port
+            && (self.by == Protocol::Upnp || self.wanted.port == wanted.port)
+    }
+}
+
 /// How the box is found.
 struct Network {
     gateway: Box<dyn Fn() -> io::Result<Ipv4Addr> + Send + Sync>,
@@ -102,6 +140,8 @@ struct Network {
     patience: Duration,
     /// Between two looks at the rule
     look: Duration,
+    /// After which a rule that ends by itself is no longer there
+    lease: Duration,
 }
 
 impl Network {
@@ -113,31 +153,44 @@ impl Network {
             pmp_port: 5351,
             patience: Duration::from_secs(3),
             look: Duration::from_secs(5 * 60),
+            lease: Duration::from_secs(LEASE.into()),
         }
     }
 
-    /// `held` is where the rule led when it was last set.
-    async fn open(&self, wanted: &Wanted, held: Option<Ipv4Addr>) -> (Rule, Option<Ipv4Addr>) {
+    /// Gives the rule homebeat has on the box too, or may have when the box does not answer.
+    async fn open(&self, wanted: &Wanted, held: &[Held]) -> (Rule, Option<Held>) {
         let found = (self.gateway)().and_then(|gateway| Ok((gateway, (self.address)(gateway)?)));
         let Ok((gateway, address)) = found else {
             return (RuleState::NoAnswer.rule(), None);
         };
-        let rule = match upnp::find(self, gateway).await {
-            Some(connection) => connection.open(wanted, address, held).await,
-            None => pmp::open((gateway, self.pmp_port).into(), wanted).await,
-        };
-        let is_ours = rule.state == RuleState::Set;
-        (rule, is_ours.then_some(address))
+        // Two protocols on the same rules would each take those of the other for a stranger's.
+        let by = held.first().map(|rule| rule.by);
+        if by != Some(Protocol::NatPmp)
+            && let Some(connection) = upnp::find(self, gateway).await
+        {
+            return connection.open(wanted, address, held).await;
+        }
+        if by == Some(Protocol::Upnp) {
+            return (RuleState::NoAnswer.rule(), None);
+        }
+        pmp::open((gateway, self.pmp_port).into(), wanted, address).await
     }
 
     /// Tells whether the rule homebeat set is no longer there.
-    async fn close(&self, wanted: &Wanted, held: Ipv4Addr) -> bool {
+    async fn close(&self, rule: &Held) -> bool {
         let Ok(gateway) = (self.gateway)() else {
             return false;
         };
-        match upnp::find(self, gateway).await {
-            Some(connection) => connection.close(wanted, held).await,
-            None => pmp::close((gateway, self.pmp_port).into(), wanted).await,
+        match rule.by {
+            Protocol::Upnp => match upnp::find(self, gateway).await {
+                Some(connection) => connection.close(rule).await,
+                None => false,
+            },
+            // The box only removes those of the address that asks.
+            Protocol::NatPmp => {
+                (self.address)(gateway).is_ok_and(|address| address == rule.address)
+                    && pmp::close((gateway, self.pmp_port).into(), &rule.wanted).await
+            }
         }
     }
 }
@@ -155,31 +208,31 @@ async fn follow_on(
 ) {
     let mut changes = home.subscribe();
     let mut asked = None;
-    // Those homebeat set, and where each leads.
-    let mut held: Vec<(Wanted, Ipv4Addr)> = Vec::new();
+    // Each with when it was last known to be there.
+    let mut held: Vec<(Held, Instant)> = Vec::new();
     while changes.borrow().is_some() {
         let wanted = settings.borrow_and_update().as_ref().and_then(Wanted::by);
         if wanted != asked {
             home.set_rule(wanted.as_ref().map(|_| RuleState::Asking.rule()));
             asked.clone_from(&wanted);
         }
+        held.retain(|(rule, seen)| !rule.ends || seen.elapsed() < network.lease);
         let mut kept = Vec::new();
-        for (rule, address) in held {
-            if Some(&rule) == wanted.as_ref() || !network.close(&rule, address).await {
-                kept.push((rule, address));
+        for (rule, seen) in held {
+            let gives_way = wanted.as_ref().is_some_and(|new| rule.gives_way_to(new));
+            if gives_way || !network.close(&rule).await {
+                kept.push((rule, seen));
             }
         }
         held = kept;
         if let Some(wanted) = wanted {
-            let index = held.iter().position(|(rule, _)| *rule == wanted);
-            let before = index.map(|index| held[index].1);
-            let (rule, address) = network.open(&wanted, before).await;
-            match (index, address) {
-                (Some(index), Some(address)) => held[index].1 = address,
-                (None, Some(address)) => held.push((wanted, address)),
-                // It may still be there, unless the port was given to another.
-                (Some(index), None) if is_lost(rule.state) => drop(held.remove(index)),
-                (_, None) => {}
+            let before: Vec<_> = held.iter().map(|(rule, _)| rule.clone()).collect();
+            let (rule, set) = network.open(&wanted, &before).await;
+            if let Some(set) = set {
+                held.retain(|(rule, _)| !rule.is_same_entry(&set));
+                held.push((set, Instant::now()));
+            } else if is_lost(rule.state) {
+                held.retain(|(rule, _)| rule.wanted.public_port != wanted.public_port);
             }
             home.set_rule(Some(rule));
         }
@@ -192,6 +245,7 @@ async fn follow_on(
     }
 }
 
+/// Whether the port was given to another.
 fn is_lost(state: RuleState) -> bool {
     matches!(state, RuleState::AlreadyThere | RuleState::Taken)
 }

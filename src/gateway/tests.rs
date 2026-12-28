@@ -42,9 +42,12 @@ struct FakeBox {
     fault: Mutex<Option<u16>>,
     has_leases: AtomicBool,
     keeps_descriptions: AtomicBool,
+    /// How it calls the rules it is asked, when it does not keep their description
+    calls_them: Mutex<&'static str>,
     speaks_upnp: AtomicBool,
     speaks_pmp: AtomicBool,
     asked: AtomicUsize,
+    removed: AtomicUsize,
     /// Where homebeat is
     here: Mutex<Ipv4Addr>,
     url: String,
@@ -63,9 +66,11 @@ impl FakeBox {
             fault: Mutex::default(),
             has_leases: AtomicBool::new(true),
             keeps_descriptions: AtomicBool::new(true),
+            calls_them: Mutex::default(),
             speaks_upnp: AtomicBool::new(true),
             speaks_pmp: AtomicBool::new(false),
             asked: AtomicUsize::new(0),
+            removed: AtomicUsize::new(0),
             here: Mutex::new(HERE),
             url: format!("http://{}", http.local_addr().unwrap()),
             upnp: search.local_addr().unwrap(),
@@ -87,6 +92,7 @@ impl FakeBox {
             pmp_port: self.pmp_port,
             patience: Duration::from_millis(300),
             look: Duration::from_millis(20),
+            lease: Duration::from_secs(60),
         }
     }
 
@@ -151,7 +157,10 @@ async fn answer_pmp(socket: tokio::net::UdpSocket, fake: Arc<FakeBox>) {
             let (inside, mut outside) = (port(4).to_string(), port(6));
             let here = fake.here.lock().unwrap().to_string();
             let mut entries = fake.entries.lock().unwrap();
-            entries.retain(|entry| entry.client != here || entry.port != inside);
+            // Those of UPnP are not its own.
+            entries.retain(|entry| {
+                entry.client != here || entry.port != inside || entry.description != "NAT-PMP"
+            });
             if lease > 0 {
                 let is_taken = |entry: &Entry| entry.public_port == outside.to_string();
                 outside += u16::from(entries.iter().any(is_taken));
@@ -232,6 +241,7 @@ async fn answer(
         }
         ("DeletePortMapping", Some(index)) => {
             entries.remove(index);
+            fake.removed.fetch_add(1, Ordering::SeqCst);
             "<u:R/>".into_response()
         }
         ("AddPortMapping", index) => {
@@ -255,7 +265,11 @@ async fn answer(
                 public_port,
                 client,
                 port: get("NewInternalPort"),
-                description: if is_kept { description } else { String::new() },
+                description: if is_kept {
+                    description
+                } else {
+                    (*fake.calls_them.lock().unwrap()).to_owned()
+                },
                 lease,
             });
             "<u:R/>".into_response()
@@ -282,9 +296,13 @@ fn wanted(reach: Reach, public_port: u16) -> Option<Https> {
 }
 
 fn run(fake: &Arc<FakeBox>, settings: Option<Https>) -> Running {
+    run_on(fake.network(), fake, settings)
+}
+
+fn run_on(network: Network, fake: &Arc<FakeBox>, settings: Option<Https>) -> Running {
     let home = Arc::new(home());
     let (sender, receiver) = watch::channel(settings);
-    let task = tokio::spawn(follow_on(fake.network(), receiver, home.clone()));
+    let task = tokio::spawn(follow_on(network, receiver, home.clone()));
     Running {
         fake: fake.clone(),
         home,
@@ -384,12 +402,92 @@ async fn a_box_that_keeps_neither_leases_nor_descriptions_will_do() {
     fake.has_leases.store(false, Ordering::SeqCst);
     fake.keeps_descriptions.store(false, Ordering::SeqCst);
     let running = run(&fake, wanted(Reach::Internet, 443));
-    let bare = entry("192.0.2.7", "", 0);
-    running.until(Some(RuleState::Set), &[bare]).await;
+    for called in ["", "homebeat (home.ex", "forwarded"] {
+        *fake.calls_them.lock().unwrap() = called;
+        running.settings.send_replace(wanted(Reach::Internet, 443));
+        let rule = entry("192.0.2.7", called, 0);
+        running.until(Some(RuleState::Set), &[rule]).await;
+        sleep(Duration::from_millis(100)).await;
+        assert_eq!(running.home.rule(), Some(RuleState::Set.rule()));
+        running.settings.send_replace(None);
+        running.until(None, &[]).await;
+    }
+    *fake.calls_them.lock().unwrap() = "";
+    running.settings.send_replace(wanted(Reach::Internet, 443));
+    running
+        .until(Some(RuleState::Set), &[entry("192.0.2.7", "", 0)])
+        .await;
+    let other = [entry(OTHER, "", 0)];
+    fake.change(|entries| *entries = other.to_vec());
+    running.until(Some(RuleState::Taken), &other).await;
+    running.settings.send_replace(None);
+    running.until(None, &other).await;
     sleep(Duration::from_millis(100)).await;
-    assert_eq!(running.home.rule(), Some(RuleState::Set.rule()));
+    assert_eq!(fake.entries(), other);
+    running.stop().await;
+}
+
+#[tokio::test]
+async fn a_rule_is_only_kept_and_removed_by_the_protocol_that_set_it() {
+    let fake = FakeBox::start().await;
+    fake.speaks_pmp.store(true, Ordering::SeqCst);
+    let by_pmp = [entry("192.0.2.7", "NAT-PMP", LEASE)];
+    fake.speaks_upnp.store(false, Ordering::SeqCst);
+    let running = run(&fake, wanted(Reach::Internet, 443));
+    running.until(Some(RuleState::Set), &by_pmp).await;
+    fake.speaks_upnp.store(true, Ordering::SeqCst);
+    sleep(Duration::from_millis(500)).await;
+    running.until(Some(RuleState::Set), &by_pmp).await;
     running.settings.send_replace(None);
     running.until(None, &[]).await;
+
+    running.settings.send_replace(wanted(Reach::Internet, 443));
+    running.until(Some(RuleState::Set), &[ours()]).await;
+    fake.speaks_upnp.store(false, Ordering::SeqCst);
+    running.until(Some(RuleState::NoAnswer), &[ours()]).await;
+    running.settings.send_replace(None);
+    sleep(Duration::from_millis(1000)).await;
+    assert_eq!(fake.entries(), [ours()]);
+    fake.speaks_upnp.store(true, Ordering::SeqCst);
+    running.until(None, &[]).await;
+    running.stop().await;
+}
+
+#[tokio::test]
+async fn a_rule_that_took_the_place_of_another_is_not_removed_with_it() {
+    let fake = FakeBox::start().await;
+    let running = run(&fake, wanted(Reach::Internet, 443));
+    running.until(Some(RuleState::Set), &[ours()]).await;
+    fake.speaks_upnp.store(false, Ordering::SeqCst);
+    let mut other = wanted(Reach::Internet, 443).unwrap();
+    other.listen.set_port(9443);
+    running.settings.send_replace(Some(other));
+    running.until(Some(RuleState::NoAnswer), &[ours()]).await;
+    fake.speaks_upnp.store(true, Ordering::SeqCst);
+    let moved = [Entry {
+        port: "9443".to_owned(),
+        ..ours()
+    }];
+    running.until(Some(RuleState::Set), &moved).await;
+    let removed = fake.removed.load(Ordering::SeqCst);
+    sleep(Duration::from_millis(300)).await;
+    assert_eq!(fake.removed.load(Ordering::SeqCst), removed);
+    running.until(Some(RuleState::Set), &moved).await;
+    running.stop().await;
+}
+
+#[tokio::test]
+async fn a_rule_that_ends_by_itself_is_not_waited_for_after_that() {
+    let fake = FakeBox::start().await;
+    fake.speaks_pmp.store(true, Ordering::SeqCst);
+    let mut network = fake.network();
+    network.lease = Duration::from_millis(1500);
+    let running = run_on(network, &fake, wanted(Reach::Internet, 443));
+    running.until(Some(RuleState::Set), &[ours()]).await;
+    fake.speaks_upnp.store(false, Ordering::SeqCst);
+    fake.change(Vec::clear);
+    let by_pmp = [entry("192.0.2.7", "NAT-PMP", LEASE)];
+    running.until(Some(RuleState::Set), &by_pmp).await;
     running.stop().await;
 }
 
