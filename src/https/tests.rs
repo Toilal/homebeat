@@ -647,6 +647,25 @@ async fn a_challenge_being_published_at_the_stop_is_removed_after_it() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_challenge_the_service_took_without_saying_so_is_removed() {
+    let fake = Fake::start().await;
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("https");
+    *fake.next_challenge.lock().unwrap() = Some(Next::Unanswered);
+    let services = Services {
+        retries: [MINUTE; 4],
+        ..fake.services()
+    };
+    let running = run_on(&fake, services, &config(DESEC), &file);
+    running
+        .until("failed", |https| !https.failures.is_empty())
+        .await;
+    assert!(fake.changes().iter().any(|change| change.contains("TXT")));
+    assert_eq!(*fake.challenge.lock().unwrap(), None);
+    running.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_challenge_is_removed_before_other_settings_are_applied() {
     let fake = Fake::start().await;
     let folder = tempfile::tempdir().unwrap();
