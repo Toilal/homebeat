@@ -5,9 +5,12 @@ import 'vuetify/styles'
 import './style.css'
 import { savedTheme } from './theme'
 
+const field = { variant: 'outlined', density: 'comfortable', rounded: 'lg', color: 'primary' }
+
 export const newVuetify = () =>
   createVuetify({
     icons: { defaultSet: 'mdi', aliases, sets: { mdi } },
+    defaults: { VTextField: field, VTextarea: field, VSelect: field, VAutocomplete: field },
     theme: {
       defaultTheme: savedTheme(),
       themes: {

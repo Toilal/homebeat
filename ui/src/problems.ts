@@ -8,7 +8,7 @@ const TEXTS: Record<Field, Partial<Record<Reason, string>>> = {
     invalid: DOMAIN,
     not_duckdns: 'Un nom DuckDNS a la forme NOM.duckdns.org.',
   },
-  zone: { invalid: DOMAIN, not_in_zone: 'Le nom ne se termine pas par cette zone.' },
+  zone: { invalid: DOMAIN, not_in_zone: 'Le nom ne se termine pas par ce domaine.' },
   token: {
     missing: 'Donnez le jeton de ce service.',
     invalid: 'Ce n’est pas un jeton : il est vide, ou a des caractères qu’aucun jeton n’a.',

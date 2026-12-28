@@ -310,8 +310,8 @@ test('the secure access is off until it is filled in', async () => {
   expect(field('Jeton').attributes('type')).toBe('password')
   expect(secure().text()).toContain('en clair sur le réseau de la maison')
 
-  await field('Nom').setValue('home.example.org')
-  await field('Zone').setValue('example.org')
+  await field('Nom de homebeat').setValue('home.example.org')
+  await field('Domaine créé chez deSEC').setValue('example.org')
   await field('Jeton').setValue('s3cret')
   service.answer = () => [200, { http_port: 8080, secure: filledIn }]
   await click('Activer')
@@ -333,15 +333,15 @@ test('what is wrong is said under its field, and stays typed', async () => {
     { field: 'port', reason: 'taken' },
   ]
   service.answer = () => [422, wrong]
-  await field('Nom').setValue('maison')
+  await field('Nom de homebeat').setValue('maison')
   await click('Activer')
   const said = (label: string) =>
     app.findAll('.v-input').find((input) => input.find('label').text() === label)!.text()
-  expect(said('Nom')).toContain('Ce n’est pas un nom de domaine.')
-  expect(said('Zone')).toContain('Le nom ne se termine pas par cette zone.')
+  expect(said('Nom de homebeat')).toContain('Ce n’est pas un nom de domaine.')
+  expect(said('Domaine créé chez deSEC')).toContain('Le nom ne se termine pas par ce domaine.')
   expect(said('Jeton')).toContain('Donnez le jeton de ce service.')
   expect(said('Port de l’accès sécurisé')).toContain('Ce port est déjà pris sur la machine.')
-  expect(field('Nom').element.value).toBe('maison')
+  expect(field('Nom de homebeat').element.value).toBe('maison')
 
   service.answer = () => [500, null]
   await click('Activer')
@@ -363,7 +363,7 @@ test('another port for the secure access warns, then gives the address to open',
   expect(service.asked[0]![1]).toMatchObject({ port: 9443, token: null })
   const link = app.get('a[href="https://home.example.org:9443/parametres"]')
   expect(link.text()).toBe('https://home.example.org:9443')
-  await field('Nom').setValue('other.example.org')
+  await field('Nom de homebeat').setValue('other.example.org')
   expect(secure().text()).toContain('cinq par semaine')
 })
 
@@ -383,7 +383,7 @@ test('another name gives the simple address until its certificate is there', asy
   await open('/parametres')
   const name = 'other.example.org'
   service.answer = () => [200, { http_port: 8080, secure: { ...filledIn, name } }]
-  await field('Nom').setValue(name)
+  await field('Nom de homebeat').setValue(name)
   await secure().get('form').trigger('submit')
   await flushPromises()
   expect(app.text()).toContain(`https://${name}:8443 une fois son certificat obtenu`)
@@ -406,7 +406,7 @@ test('the secure access is turned off, then its token forgotten', async () => {
     'DELETE /api/settings/secure/token',
   ])
   expect(app.text()).not.toContain('Oublier le jeton')
-  expect(field('Nom').element.value).toBe('home.example.org')
+  expect(field('Nom de homebeat').element.value).toBe('home.example.org')
 })
 
 test('the token is changed from the secure address once it works', async () => {
@@ -470,20 +470,20 @@ test('the port of the command is told, and the page does not move', async () => 
 test('what is being typed survives a change told by the service', async () => {
   service.settings = { http_port: 8080, secure: filledIn }
   await open('/parametres')
-  await field('Nom').setValue('typing.example.org')
+  await field('Nom de homebeat').setValue('typing.example.org')
   service.settings = { http_port: 8082, secure: { ...filledIn, port: 9443 } }
   tellChange()
   await flushPromises()
-  expect(field('Nom').element.value).toBe('typing.example.org')
+  expect(field('Nom de homebeat').element.value).toBe('typing.example.org')
   expect(field('Port de l’accès simple').element.value).toBe('8082')
 })
 
 test('a form follows what is saved again after its own save, as the service tidied it', async () => {
   await open('/parametres')
-  await field('Nom').setValue('Home.Example.org')
+  await field('Nom de homebeat').setValue('Home.Example.org')
   service.settings = { http_port: 8080, secure: filledIn }
   await click('Activer')
-  expect(field('Nom').element.value).toBe('home.example.org')
+  expect(field('Nom de homebeat').element.value).toBe('home.example.org')
   service.settings = { http_port: 8080, secure: { ...filledIn, port: 9443 } }
   tellChange()
   await flushPromises()
