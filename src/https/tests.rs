@@ -1318,6 +1318,23 @@ async fn the_access_follows_what_is_wanted_without_a_restart() {
     assert_eq!(fake.orders(), 1);
     assert!(TcpStream::connect(first.listen).await.is_err());
 
+    let internet = settings::Https {
+        reach: Reach::Internet,
+        ..moved.clone()
+    };
+    for (wanted_now, address) in [(internet, "203.0.113.1"), (moved.clone(), "127.0.0.1")] {
+        wanted.send_replace(Some(wanted_now));
+        let start = Instant::now();
+        let last = || {
+            let changes = fake.changes();
+            changes.iter().rfind(|c| c.contains("\"A\"")).cloned()
+        };
+        while !last().unwrap().contains(address) {
+            assert!(start.elapsed().as_secs() < 20, "{address} is not published");
+            sleep(Duration::from_millis(5)).await;
+        }
+    }
+
     wanted.send_replace(None);
     let start = Instant::now();
     while running.home.https().is_some() || TcpStream::connect(moved.listen).await.is_ok() {
