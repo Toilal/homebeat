@@ -16,7 +16,7 @@ use tokio::{
     time::{sleep, timeout},
 };
 
-use super::{LEASE, Network, Rule, RuleState, Wanted, refused};
+use super::{Held, LEASE, Network, Protocol, Rule, RuleState, Wanted, refused};
 use crate::https::is_public;
 
 const ANSWERING: Duration = Duration::from_secs(5);
@@ -69,11 +69,10 @@ struct Entry {
 }
 
 impl Entry {
-    /// Some boxes do not keep the description.
-    fn is_ours(&self, wanted: &Wanted, held: Option<Ipv4Addr>) -> bool {
-        self.description == wanted.description()
-            || self.description.is_empty()
-                && held.is_some_and(|held| self.leads_to(held, wanted.port))
+    /// Where it leads tells it from one set by hand since, where the description cannot.
+    fn is(&self, rule: &Held) -> bool {
+        self.leads_to(rule.address, rule.wanted.port)
+            && [&rule.called, &rule.wanted.description()].contains(&&self.description)
     }
 
     fn leads_to(&self, address: Ipv4Addr, port: u16) -> bool {
@@ -165,50 +164,81 @@ async fn search(network: &Network, gateway: Ipv4Addr) -> Option<Uri> {
 }
 
 impl Connection {
-    pub async fn open(&self, wanted: &Wanted, address: Ipv4Addr, held: Option<Ipv4Addr>) -> Rule {
+    pub async fn open(
+        &self,
+        wanted: &Wanted,
+        address: Ipv4Addr,
+        held: &[Held],
+    ) -> (Rule, Option<Held>) {
         if self.public_address.is_some_and(|public| !is_public(public)) {
-            return RuleState::NoPublicAddress.rule();
+            return (RuleState::NoPublicAddress.rule(), None);
         }
         self.lead(wanted, address, held)
             .await
-            .unwrap_or_else(Fault::rule)
+            .unwrap_or_else(|fault| (fault.rule(), None))
     }
 
     async fn lead(
         &self,
         wanted: &Wanted,
         address: Ipv4Addr,
-        held: Option<Ipv4Addr>,
-    ) -> Result<Rule, Fault> {
+        held: &[Held],
+    ) -> Result<(Rule, Option<Held>), Fault> {
+        let mut rule = Held {
+            wanted: wanted.clone(),
+            address,
+            by: Protocol::Upnp,
+            called: String::new(),
+            ends: true,
+        };
         if let Some(entry) = self.entry(wanted).await? {
+            let mut held = held
+                .iter()
+                .filter(|rule| rule.wanted.public_port == wanted.public_port);
+            let is_ours =
+                entry.description == wanted.description() || held.any(|rule| entry.is(rule));
             let is_right = entry.is_on && entry.leads_to(address, wanted.port);
-            if !entry.is_ours(wanted, held) {
+            if !is_ours {
                 let state = if is_right {
                     RuleState::AlreadyThere
                 } else {
                     RuleState::Taken
                 };
-                return Ok(state.rule());
+                return Ok((state.rule(), None));
             }
+            rule.called = entry.description;
+            rule.ends = entry.left.is_some();
             if is_right && entry.left.is_none_or(|left| left > LEASE / 2) {
-                return Ok(RuleState::Set.rule());
+                return Ok((RuleState::Set.rule(), Some(rule)));
             }
             if !is_right {
                 self.remove(wanted).await?;
             }
         }
-        match self.add(wanted, address, LEASE).await {
-            Err(Fault::Code(ONLY_WITHOUT_END, _)) => self.add(wanted, address, 0).await?,
-            added => added?,
+        rule.ends = true;
+        let mut added = self.add(wanted, address, LEASE).await;
+        if let Err(Fault::Code(ONLY_WITHOUT_END, _)) = added {
+            rule.ends = false;
+            added = self.add(wanted, address, 0).await;
         }
-        Ok(RuleState::Set.rule())
+        match added {
+            Ok(()) => {}
+            // It may have been taken all the same.
+            Err(Fault::NoAnswer) => return Ok((Fault::NoAnswer.rule(), Some(rule))),
+            Err(fault) => return Err(fault),
+        }
+        if let Ok(Some(entry)) = self.entry(wanted).await
+            && entry.leads_to(address, wanted.port)
+        {
+            rule.called = entry.description;
+            rule.ends = entry.left.is_some();
+        }
+        Ok((RuleState::Set.rule(), Some(rule)))
     }
 
-    pub async fn close(&self, wanted: &Wanted, held: Ipv4Addr) -> bool {
-        match self.entry(wanted).await {
-            Ok(Some(entry)) if entry.is_ours(wanted, Some(held)) => {
-                self.remove(wanted).await.is_ok()
-            }
+    pub async fn close(&self, rule: &Held) -> bool {
+        match self.entry(&rule.wanted).await {
+            Ok(Some(entry)) if entry.is(rule) => self.remove(&rule.wanted).await.is_ok(),
             Ok(_) => true,
             Err(_) => false,
         }
