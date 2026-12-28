@@ -36,6 +36,13 @@ const moves = computed(
   () => saved.value?.on && (renamed.value || openedPort.value !== savedPort.value),
 )
 const reachChanges = computed(() => saved.value?.on && draft.value.reach !== saved.value.reach)
+const ruleChanges = computed(
+  () =>
+    saved.value?.on &&
+    onInternet.value &&
+    saved.value.reach === 'internet' &&
+    (openedPort.value !== savedPort.value || portOf(draft.value.port) !== saved.value.port),
+)
 const replaced = computed(
   () => saved.value?.on && (renamed.value || draft.value.staging !== saved.value.staging),
 )
@@ -176,7 +183,12 @@ async function act(action: () => Promise<unknown>) {
       color="primary"
       @update:model-value="(staging) => (draft.staging = !!staging)"
     />
-    <v-alert v-if="moves || replaced || reachChanges" type="warning" variant="tonal" class="mb-4">
+    <v-alert
+      v-if="moves || replaced || reachChanges || ruleChanges"
+      type="warning"
+      variant="tonal"
+      class="mb-4"
+    >
       <p v-if="moves">
         L’adresse va changer : les applications installées, les favoris et les codes scannés
         garderont l’ancienne.
@@ -184,6 +196,11 @@ async function act(action: () => Promise<unknown>) {
       <p v-if="reachChanges">
         Les appareils qui connaissent déjà l’adresse peuvent mettre une heure à suivre.
         {{ onInternet ? '' : 'Retirez aussi de la box la règle qui mène à homebeat.' }}
+      </p>
+      <p v-if="ruleChanges">
+        La règle de la box devra mener le port {{ openedPort }} au port {{ portOf(draft.port) }} de
+        homebeat. D’ici là, l’adresse ne s’ouvrira plus, et la box ne se règle peut-être que de la
+        maison.
       </p>
       <p v-if="replaced">
         Un autre certificat remplacera l’actuel.
