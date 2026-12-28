@@ -10,7 +10,7 @@ const props = defineProps<{ settings: Settings }>()
 
 const store = useSettingsStore()
 const saved = computed(() => props.settings.secure)
-const draft = draftOf(() => ({
+const { draft, settle } = draftOf(() => ({
   dns: saved.value?.dns ?? ('desec' as Dns),
   name: saved.value?.name ?? '',
   zone: saved.value?.zone ?? '',
@@ -38,7 +38,9 @@ async function save() {
     staging,
   })
   problems.value = wrong ?? []
-  if (!wrong) token.value = ''
+  if (wrong) return
+  token.value = ''
+  await settle()
 }
 
 async function act(action: () => Promise<unknown>) {

@@ -436,6 +436,18 @@ test('what is being typed survives a change told by the service', async () => {
   expect(field('Port de l’accès simple').element.value).toBe('8082')
 })
 
+test('a form follows what is saved again after its own save, as the service tidied it', async () => {
+  await open('/parametres')
+  await field('Nom').setValue('Home.Example.org')
+  service.settings = { http_port: 8080, secure: filledIn }
+  await click('Activer')
+  expect(field('Nom').element.value).toBe('home.example.org')
+  service.settings = { http_port: 8080, secure: { ...filledIn, port: 9443 } }
+  tellChange()
+  await flushPromises()
+  expect(field('Port de l’accès sécurisé').element.value).toBe('9443')
+})
+
 test('a page opened with a name that is not trusted says how to reach the settings', async () => {
   const answering = fetch
   vi.stubGlobal('fetch', (url: string, init: RequestInit) =>
