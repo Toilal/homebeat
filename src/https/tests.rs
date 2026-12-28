@@ -38,6 +38,8 @@ use crate::{
 };
 
 const DAY: i64 = 24 * 3600;
+/// Instead of the address seen, when it cannot be looked for
+const DOWN: &str = "down";
 const TOKEN: &str = "s3cret-token";
 const DESEC: Table = (
     settings::Dns::Desec,
@@ -246,6 +248,9 @@ async fn answer(State(fake): State<Arc<Fake>>, request: Request) -> Response {
             }
             if query.contains("&verbose=true") {
                 let seen = fake.seen.lock().unwrap();
+                if *seen == DOWN {
+                    return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                }
                 return format!("OK\n{seen}\n\nUPDATED").into_response();
             }
             return "OK".into_response();
@@ -265,6 +270,9 @@ async fn answer(State(fake): State<Arc<Fake>>, request: Request) -> Response {
         return StatusCode::OK.into_response();
     }
     if path == "/seen" {
+        if *fake.seen.lock().unwrap() == DOWN {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
         return fake.seen.lock().unwrap().into_response();
     }
     let url = &fake.url;
@@ -904,9 +912,10 @@ async fn from_the_internet_the_name_leads_to_the_box_and_follows_it() {
         assert!(last().contains("203.0.113.2"), "{}", last());
 
         let failed = |https: &Https| https.failures.iter().any(|f| f.step == Step::Address);
-        for wrong in ["192.168.1.2", "100.64.0.1", "nothing"] {
+        for wrong in ["192.168.1.2", "100.64.0.1", "nothing", DOWN] {
             *fake.seen.lock().unwrap() = wrong;
-            running.until("refused", failed).await;
+            let https = running.until("refused", failed).await;
+            assert_eq!(https.internet.unwrap().public_address, None, "{wrong}");
             assert!(last().contains("203.0.113.2"), "{}", last());
             *fake.seen.lock().unwrap() = "203.0.113.2";
             running.until("back", at("203.0.113.2")).await;

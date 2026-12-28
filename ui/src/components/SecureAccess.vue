@@ -52,7 +52,7 @@ const FAILURES: Record<Step, string> = {
         </p>
         <div v-if="https.internet" class="mt-4">
           <p v-if="https.internet.public_address">
-            Ouverte à internet, à l’adresse publique
+            Le nom mène à l’adresse publique
             {{ https.internet.public_address }}.
           </p>
           <p
