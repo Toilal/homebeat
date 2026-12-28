@@ -12,7 +12,7 @@ use std::{
 
 use axum::{
     extract::{Request, State},
-    http::{Method, StatusCode, header::RETRY_AFTER},
+    http::{Method, StatusCode, header::RETRY_AFTER, request::Parts},
     response::{IntoResponse, Response},
 };
 use base64::{Engine, prelude::BASE64_URL_SAFE_NO_PAD};
@@ -54,6 +54,14 @@ const DUCKDNS: Table = (settings::Dns::Duckdns, "home.duckdns.org", None);
 /// The service, the name and the zone.
 type Table = (settings::Dns, &'static str, Option<&'static str>);
 
+#[derive(Clone, Copy, PartialEq)]
+enum Next {
+    /// It takes its time to be there.
+    Slow,
+    /// It is there, but the answer that says so is lost.
+    Unanswered,
+}
+
 struct Fake {
     url: String,
     ca: rcgen::Issuer<'static, KeyPair>,
@@ -65,6 +73,8 @@ struct Fake {
     chain: Mutex<String>,
     orders: AtomicUsize,
     dns_refuses: AtomicBool,
+    /// What becomes of the next challenge, once it is received
+    next_challenge: Mutex<Option<Next>>,
     /// The DNS service never answers
     dns_hangs: AtomicBool,
     acme_refuses: AtomicBool,
@@ -98,6 +108,7 @@ impl Fake {
             chain: Mutex::default(),
             orders: AtomicUsize::new(0),
             dns_refuses: AtomicBool::new(false),
+            next_challenge: Mutex::default(),
             dns_hangs: AtomicBool::new(false),
             acme_refuses: AtomicBool::new(false),
             suggested: AtomicI64::new(i64::from(u32::MAX)),
@@ -243,6 +254,24 @@ impl Fake {
 async fn answer(State(fake): State<Arc<Fake>>, request: Request) -> Response {
     let (head, body) = request.into_parts();
     let body = body.collect().await.unwrap().to_bytes();
+    let is_challenge = String::from_utf8_lossy(&body).contains(r#""records":["\""#);
+    let next = is_challenge.then(|| fake.next_challenge.lock().unwrap().take());
+    let Some(next) = next.flatten() else {
+        return answer_to(fake, head, body).await;
+    };
+    // Goes on even when homebeat no longer waits for it.
+    let answering = tokio::spawn(async move {
+        if next == Next::Slow {
+            sleep(Duration::from_millis(300)).await;
+        }
+        answer_to(fake, head, body).await
+    });
+    let answer = answering.await.unwrap();
+    assert!(next != Next::Unanswered, "the connection ends here");
+    answer
+}
+
+async fn answer_to(fake: Arc<Fake>, head: Parts, body: Bytes) -> Response {
     let path = head.uri.path();
     let refused = fake.dns_refuses.load(Ordering::SeqCst);
     if path.starts_with("/api/v1/") || path == "/update" {
@@ -597,6 +626,24 @@ async fn the_challenge_is_removed_when_homebeat_stops_before_the_certificate() {
         running.stop().await;
         assert_eq!(*fake.challenge.lock().unwrap(), None);
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_challenge_being_published_at_the_stop_is_removed_after_it() {
+    let fake = Fake::start().await;
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("https");
+    *fake.next_challenge.lock().unwrap() = Some(Next::Slow);
+    let running = run_on(&fake, settling_for_long(&fake), &config(DESEC), &file);
+    let start = Instant::now();
+    while fake.next_challenge.lock().unwrap().is_some() {
+        assert!(start.elapsed().as_secs() < 20, "never published");
+        sleep(Duration::from_millis(5)).await;
+    }
+    running.stop().await;
+    sleep(Duration::from_millis(400)).await;
+    assert!(fake.changes().iter().any(|change| change.contains("TXT")));
+    assert_eq!(*fake.challenge.lock().unwrap(), None);
 }
 
 #[tokio::test(flavor = "multi_thread")]

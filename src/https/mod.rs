@@ -31,7 +31,7 @@ use serde::Serialize;
 use tokio::{
     net::TcpListener,
     sync::watch,
-    time::{sleep, timeout},
+    time::{Instant, sleep, timeout, timeout_at},
 };
 use utoipa::ToSchema;
 
@@ -277,17 +277,23 @@ async fn run_with(
             certificates,
             status: &status,
         };
+        let limit = async {
+            stopped().await;
+            let limit = Instant::now() + CLOSING;
+            let _ = timeout_at(limit, dns.written()).await;
+            limit
+        };
         // Nothing else is asked for while the pages end.
-        tokio::select! {
+        let limit = tokio::select! {
             _ = async {
                 tokio::join!(
                     follow_address(&services, config.reach, address, &dns, &status),
                     keeper.run()
                 )
-            } => {}
-            () = stopped() => {}
-        }
-        let _ = timeout(CLOSING, dns.remove_challenge()).await;
+            } => return,
+            limit = limit => limit,
+        };
+        let _ = timeout_at(limit, dns.remove_challenge()).await;
     };
     let stop = async {
         stop.await;
