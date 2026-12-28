@@ -111,27 +111,15 @@ pub async fn certificate(
     name: &str,
     settling: &Settling,
 ) -> Result<Certificate, Error> {
-    let mut published = None;
-    let proved = prove(&mut order, dns, name, settling, &mut published).await;
-    if let Some(challenge) = published
-        && let Err(error) = dns.remove_challenge(&challenge).await
-    {
-        // The next one replaces it.
-        eprintln!("https: the challenge stays published: {}", error.message);
-    }
+    let proved = prove(&mut order, dns, name, settling).await;
+    dns.remove_challenge().await;
     proved?;
     let key = order.finalize().await?;
     let chain = order.poll_certificate(&POLLING).await?;
     Certificate::new(name, chain, key).map_err(Error::new)
 }
 
-async fn prove(
-    order: &mut Order,
-    dns: &Dns,
-    name: &str,
-    settling: &Settling,
-    published: &mut Option<String>,
-) -> Result<(), Error> {
+async fn prove(order: &mut Order, dns: &Dns, name: &str, settling: &Settling) -> Result<(), Error> {
     let mut authorizations = order.authorizations();
     while let Some(authorization) = authorizations.next().await {
         let mut authorization = authorization?;
@@ -143,9 +131,8 @@ async fn prove(
             .ok_or_else(|| Error::new("Let's Encrypt offers no check by DNS"))?;
         let value = challenge.key_authorization().dns_value();
         dns.publish_challenge(&value).await?;
-        let value = published.insert(value);
         let record = format!("_acme-challenge.{name}");
-        settling.wait(&record, value).await;
+        settling.wait(&record, &value).await;
         challenge.set_ready().await?;
     }
     if order.poll_ready(&POLLING).await? == OrderStatus::Ready {

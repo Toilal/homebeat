@@ -65,6 +65,8 @@ struct Fake {
     chain: Mutex<String>,
     orders: AtomicUsize,
     dns_refuses: AtomicBool,
+    /// The DNS service never answers
+    dns_hangs: AtomicBool,
     acme_refuses: AtomicBool,
     /// When it suggests to renew any certificate
     suggested: AtomicI64,
@@ -96,6 +98,7 @@ impl Fake {
             chain: Mutex::default(),
             orders: AtomicUsize::new(0),
             dns_refuses: AtomicBool::new(false),
+            dns_hangs: AtomicBool::new(false),
             acme_refuses: AtomicBool::new(false),
             suggested: AtomicI64::new(i64::from(u32::MAX)),
             address: Mutex::new(Some(Ipv4Addr::new(192, 0, 2, 7))),
@@ -123,6 +126,7 @@ impl Fake {
                 margin: Duration::ZERO,
                 longest: Duration::ZERO,
             },
+            ordering: 15 * MINUTE,
             retries: [short; 4],
             certificate: short,
             address: short,
@@ -242,6 +246,9 @@ async fn answer(State(fake): State<Arc<Fake>>, request: Request) -> Response {
     let path = head.uri.path();
     let refused = fake.dns_refuses.load(Ordering::SeqCst);
     if path.starts_with("/api/v1/") || path == "/update" {
+        if fake.dns_hangs.load(Ordering::SeqCst) {
+            pending::<()>().await;
+        }
         let text = String::from_utf8(body.to_vec()).unwrap();
         let mut changes = fake.changes.lock().unwrap();
         let mut challenge = fake.challenge.lock().unwrap();
@@ -468,6 +475,14 @@ impl Running {
         answer
     }
 
+    async fn until_published(&self) {
+        let start = Instant::now();
+        while self.fake.challenge.lock().unwrap().is_none() {
+            assert!(start.elapsed().as_secs() < 20, "never published");
+            sleep(Duration::from_millis(5)).await;
+        }
+    }
+
     async fn stop(self) {
         self.home.close();
         timeout(CLOSING / 2, self.task)
@@ -563,6 +578,115 @@ async fn a_certificate_is_asked_for_once_the_name_servers_have_the_challenge() {
     running.stop().await;
 }
 
+/// Those that wait for minutes once the challenge is published.
+fn settling_for_long(fake: &Fake) -> Services {
+    let mut services = fake.services();
+    services.settling.margin = 5 * MINUTE;
+    services.settling.longest = 5 * MINUTE;
+    services
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_challenge_is_removed_when_homebeat_stops_before_the_certificate() {
+    for table in [DESEC, DUCKDNS] {
+        let fake = Fake::start().await;
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("https");
+        let running = run_on(&fake, settling_for_long(&fake), &config(table), &file);
+        running.until_published().await;
+        running.stop().await;
+        assert_eq!(*fake.challenge.lock().unwrap(), None);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_challenge_is_removed_before_other_settings_are_applied() {
+    let fake = Fake::start().await;
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("https");
+    let home = Arc::new(home());
+    let first = config(DESEC);
+    let (wanted, changes) = watch::channel(Some(first.clone()));
+    let task = tokio::spawn({
+        let services = settling_for_long(&fake);
+        let services = move |_: &settings::Https| services.clone();
+        let app = web::router(Control::new(home.clone(), None).0);
+        let address = || Ok(Ipv4Addr::LOCALHOST);
+        follow_with(services, address, changes, file, home.clone(), app)
+    });
+    let running = Running {
+        fake: fake.clone(),
+        home,
+        config: first,
+        task,
+    };
+    running.until_published().await;
+    let before = fake.changes().len();
+    wanted.send_replace(Some(config(DUCKDNS)));
+    let start = Instant::now();
+    while !fake.changes().iter().any(|change| change.contains("&txt=")) {
+        assert!(start.elapsed().as_secs() < 20, "never asked again");
+        sleep(Duration::from_millis(5)).await;
+    }
+    let changes = fake.changes();
+    let is_removal = |change: &String| change.contains(r#""records":[]"#);
+    let removal = changes.iter().skip(before).position(is_removal);
+    let next = changes.iter().position(|c| c.starts_with("domains="));
+    assert!(before + removal.unwrap() < next.unwrap(), "{changes:?}");
+    running.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_challenge_is_removed_when_the_order_takes_too_long() {
+    let fake = Fake::start().await;
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("https");
+    let services = Services {
+        settling: Settling {
+            // Past the limit of the order: it is given up while it waits.
+            longest: Duration::from_secs(2),
+            margin: MINUTE,
+            ..fake.services().settling
+        },
+        ordering: Duration::ZERO,
+        retries: [MINUTE; 4],
+        ..fake.services()
+    };
+    let running = run_on(&fake, services, &config(DESEC), &file);
+    running.until_published().await;
+    let failed = running.until("given up", |https| !https.failures.is_empty());
+    let message = &failed.await.failures[0].message;
+    assert_eq!(message, "Let's Encrypt takes too long to answer");
+    assert_eq!(*fake.challenge.lock().unwrap(), None);
+    running.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dns_service_that_does_not_answer_holds_the_stop_for_a_while_only() {
+    let fake = Fake::start().await;
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("https");
+    let running = run_on(&fake, settling_for_long(&fake), &config(DESEC), &file);
+    running.until_published().await;
+    fake.dns_hangs.store(true, Ordering::SeqCst);
+    running.home.close();
+    let stopped = timeout(CLOSING + Duration::from_secs(2), running.task).await;
+    stopped.expect("it does not stop").unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_is_asked_at_the_stop_without_a_challenge() {
+    let fake = Fake::start().await;
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("https");
+    let running = run(&fake, &config(DESEC), &file);
+    running.until_kept(&file).await;
+    running.stop().await;
+    let changes = fake.changes();
+    let texts = changes.iter().filter(|change| change.contains("TXT"));
+    assert_eq!(texts.count(), 2, "{changes:?}");
+}
+
 #[test]
 fn the_name_servers_and_the_longest_wait_are_those_of_the_service() {
     for (table, count, first, last, longest) in [
@@ -593,7 +717,7 @@ async fn desec_is_given_the_records_of_the_name_in_its_zone() {
         .await
         .unwrap();
     dns.publish_challenge("value").await.unwrap();
-    dns.remove_challenge("value").await.unwrap();
+    dns.remove_challenge().await;
     let records: Vec<Value> = fake
         .changes()
         .iter()
@@ -622,7 +746,7 @@ async fn duckdns_is_given_the_address_and_keeps_it_when_the_challenge_goes() {
         .await
         .unwrap();
     dns.publish_challenge("value").await.unwrap();
-    dns.remove_challenge("value").await.unwrap();
+    dns.remove_challenge().await;
     let of = |change: &str| format!("domains=home&token={TOKEN}&{change}");
     assert_eq!(
         fake.changes(),

@@ -128,6 +128,8 @@ struct Services {
     duckdns: String,
     seen: String,
     settling: Settling,
+    /// For Let's Encrypt to give a certificate, once settled.
+    ordering: Duration,
     /// Between two attempts; the last one goes on.
     retries: [Duration; 4],
     /// Between two looks at the certificate.
@@ -154,6 +156,7 @@ impl Services {
             duckdns: "https://www.duckdns.org".to_owned(),
             seen: "https://checkipv4.dedyn.io".to_owned(),
             settling: Settling::of(&config.service),
+            ordering: 15 * MINUTE,
             retries: [MINUTE, 10 * MINUTE, 100 * MINUTE, 24 * 60 * MINUTE],
             certificate: 12 * 60 * MINUTE,
             address: 5 * MINUTE,
@@ -258,7 +261,10 @@ async fn run_with(
     }
     let (certificates, received) = watch::channel(saved.certificate.clone());
     let follow = async {
-        let client = trusting_client(&services, &status).await;
+        let client = tokio::select! {
+            client = trusting_client(&services, &status) => client,
+            () = stopped() => return,
+        };
         let dns = Dns::new(&config, &services, client.clone());
         let keeper = Keeper {
             services: &services,
@@ -271,18 +277,17 @@ async fn run_with(
             certificates,
             status: &status,
         };
-        tokio::join!(
-            follow_address(&services, config.reach, address, &dns, &status),
-            keeper.run()
-        );
-    };
-    let follow = async {
-        // Nothing is asked for any more while the pages end.
+        // Nothing else is asked for while the pages end.
         tokio::select! {
-            () = follow => {}
+            _ = async {
+                tokio::join!(
+                    follow_address(&services, config.reach, address, &dns, &status),
+                    keeper.run()
+                )
+            } => {}
             () = stopped() => {}
         }
-        pending::<()>().await;
+        let _ = timeout(CLOSING, dns.remove_challenge()).await;
     };
     let stop = async {
         stop.await;
@@ -295,12 +300,16 @@ async fn run_with(
         Reach::Home => web::for_the_home(app),
         Reach::Internet => app,
     };
-    tokio::select! {
-        () = follow => {}
-        () = stop => {}
-        () = serve(&services, config.listen, received, app, &status, stopped()) => {}
-    }
-    *stopping.borrow()
+    let serving = async {
+        tokio::select! {
+            () = stop => {}
+            () = serve(&services, config.listen, received, app, &status, stopped()) => {}
+        }
+        // It may have ended by itself.
+        stopping.send_replace(true)
+    };
+    let ((), was_told) = tokio::join!(follow, serving);
+    was_told
 }
 
 /// Waits for the certificate authorities of the system, which may be missing.
@@ -555,10 +564,12 @@ impl Keeper<'_> {
     }
 
     async fn renew(&mut self, replace: bool) -> Result<(), Error> {
-        let limit = self.services.settling.longest + 15 * MINUTE;
-        timeout(limit, self.obtain(replace))
-            .await
-            .unwrap_or_else(|_| Err(Error::new("Let's Encrypt takes too long to answer")))
+        let limit = self.services.settling.longest + self.services.ordering;
+        let obtained = timeout(limit, self.obtain(replace)).await;
+        if obtained.is_err() {
+            self.dns.remove_challenge().await;
+        }
+        obtained.unwrap_or_else(|_| Err(Error::new("Let's Encrypt takes too long to answer")))
     }
 
     async fn obtain(&mut self, replace: bool) -> Result<(), Error> {

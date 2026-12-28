@@ -1,4 +1,4 @@
-use std::{fmt::Write, net::Ipv4Addr, time::Duration};
+use std::{fmt::Write, net::Ipv4Addr, sync::Mutex, time::Duration};
 
 use axum::{
     body::Bytes,
@@ -31,6 +31,8 @@ pub struct Dns {
     /// Gives the address it is asked from
     seen: String,
     client: Client,
+    /// The challenge that may be there, whoever asked for it still waiting or not
+    published: Mutex<Option<String>>,
 }
 
 impl Dns {
@@ -45,6 +47,7 @@ impl Dns {
             base: base.clone(),
             seen: services.seen.clone(),
             client,
+            published: Mutex::default(),
         }
     }
 
@@ -90,6 +93,29 @@ impl Dns {
     }
 
     pub async fn publish_challenge(&self, value: &str) -> Result<(), Error> {
+        self.remember(Some(value.to_owned()));
+        let written = self.write_challenge(value).await;
+        if written.is_err() {
+            self.remember(None);
+        }
+        written
+    }
+
+    /// If there is one. It is tried once: the next challenge replaces one that stays.
+    pub async fn remove_challenge(&self) {
+        let published = self.published.lock().unwrap().clone();
+        let Some(value) = published else { return };
+        if let Err(error) = self.clear_challenge(&value).await {
+            eprintln!("https: the challenge stays published: {}", error.message);
+        }
+        self.remember(None);
+    }
+
+    fn remember(&self, challenge: Option<String>) {
+        *self.published.lock().unwrap() = challenge;
+    }
+
+    async fn write_challenge(&self, value: &str) -> Result<(), Error> {
         match &self.service {
             DnsService::Desec { zone, subname } => {
                 let records = [format!("\"{value}\"")];
@@ -103,7 +129,7 @@ impl Dns {
         }
     }
 
-    pub async fn remove_challenge(&self, value: &str) -> Result<(), Error> {
+    async fn clear_challenge(&self, value: &str) -> Result<(), Error> {
         match &self.service {
             DnsService::Desec { zone, subname } => {
                 self.write_desec(zone, &challenge(subname), "TXT", &[])
