@@ -120,7 +120,16 @@ impl Control {
             return Err(Refused::Problems(problems));
         }
         settings.secure = Some(secure);
-        self.save(settings).await
+        self.save(settings).await?;
+        // What failed may have been put right at the DNS service.
+        if self
+            .home
+            .https()
+            .is_some_and(|https| !https.failures.is_empty())
+        {
+            self.https.send_modify(|_| {});
+        }
+        Ok(())
     }
 
     pub async fn turn_secure_off(&self) -> Result<(), Refused> {
@@ -244,6 +253,7 @@ pub mod tests {
     use super::*;
     use crate::{
         home::tests::home,
+        https::{self, Failure, Step},
         settings::{Dns, tests::secure},
         store::Store,
         web,
@@ -389,6 +399,25 @@ pub mod tests {
         assert!(
             !changes.https.has_changed().unwrap(),
             "nothing is different"
+        );
+
+        let failure = Failure {
+            step: Step::Certificate,
+            message: String::new(),
+            retry: 0,
+        };
+        control.home.set_https(Some(https::Https {
+            address: None,
+            expires: None,
+            failures: vec![failure],
+        }));
+        control
+            .set_secure(filled_in(port, None), false)
+            .await
+            .unwrap();
+        assert!(
+            changes.https.has_changed().unwrap(),
+            "it is not tried again"
         );
 
         control.turn_secure_off().await.unwrap();
