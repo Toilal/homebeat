@@ -117,6 +117,7 @@ impl Fake {
             certificate: short,
             address: short,
             opening: Duration::from_secs(10),
+            connections: 128,
         }
     }
 
@@ -1125,6 +1126,43 @@ async fn a_connection_that_says_nothing_is_closed_and_holds_up_no_other() {
     assert_eq!(late.read(&mut [0]).await.unwrap(), 0);
     let open = started.elapsed();
     assert!(open < Duration::from_secs(3), "{open:?}");
+    running.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn too_many_connections_are_closed_until_others_end() {
+    let fake = Fake::start().await;
+    let folder = tempfile::tempdir().unwrap();
+    let services = Services {
+        connections: 2,
+        ..fake.services()
+    };
+    let running = run_on(
+        &fake,
+        services,
+        &config(DESEC),
+        &folder.path().join("https"),
+    );
+    let first = running.connect().await;
+    let mut second = running.connect().await;
+    let mut third = TcpStream::connect(running.config.listen).await.unwrap();
+    let closed = timeout(Duration::from_secs(5), third.read(&mut [0])).await;
+    assert!(matches!(closed.unwrap(), Ok(0) | Err(_)), "it stays open");
+    running.ask(&mut second, "/health").await;
+    read_until(&mut second, "200 OK").await;
+
+    drop(first);
+    let start = Instant::now();
+    loop {
+        let mut next = TcpStream::connect(running.config.listen).await.unwrap();
+        let _ = next.write_all(b"GET / HTTP/1.1\r\nhost: a\r\n\r\n").await;
+        let mut answer = String::new();
+        if next.read_to_string(&mut answer).await.is_ok() && answer.contains("307") {
+            break;
+        }
+        assert!(start.elapsed().as_secs() < 5, "none is let in again");
+        sleep(Duration::from_millis(5)).await;
+    }
     running.stop().await;
 }
 

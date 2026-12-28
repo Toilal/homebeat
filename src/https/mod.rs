@@ -129,6 +129,8 @@ struct Services {
     address: Duration,
     /// For a connection to say what it wants.
     opening: Duration,
+    /// Open at once
+    connections: usize,
 }
 
 impl Services {
@@ -153,6 +155,7 @@ impl Services {
             certificate: 12 * 60 * MINUTE,
             address: 5 * MINUTE,
             opening: Duration::from_secs(10),
+            connections: 128,
         }
     }
 
@@ -631,7 +634,12 @@ async fn serve(
 
     let handle = Handle::new();
     let server = async {
-        let acceptor = Redirect::new(tls.clone(), status.address.clone(), services.opening);
+        let acceptor = Redirect::new(
+            tls.clone(),
+            status.address.clone(),
+            services.opening,
+            services.connections,
+        );
         axum_server::from_tcp(listener)?
             .acceptor(acceptor)
             .first_request_timeout(services.opening)
