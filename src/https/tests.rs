@@ -31,7 +31,7 @@ use x509_parser::parse_x509_certificate;
 use super::*;
 use crate::{
     access::tests::{PASSWORD, with_password, with_slow_password},
-    control::Control,
+    control::{Control, tests::free_port},
     home::tests::home,
     settings::tests::secure,
     web,
@@ -317,8 +317,7 @@ async fn answer(State(fake): State<Arc<Fake>>, request: Request) -> Response {
 
 /// On this machine only, on a port that is free.
 fn config((dns, name, zone): Table) -> settings::Https {
-    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let listen = port.local_addr().unwrap();
+    let listen = SocketAddr::from((Ipv4Addr::LOCALHOST, free_port()));
     let https = secure(dns, name, zone, Some(TOKEN)).check().unwrap();
     settings::Https {
         listen,

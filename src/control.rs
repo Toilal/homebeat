@@ -277,6 +277,8 @@ pub mod tests {
         time::{sleep, timeout},
     };
 
+    use std::sync::atomic::{AtomicU32, Ordering};
+
     use super::*;
     use crate::{
         home::tests::home,
@@ -286,8 +288,16 @@ pub mod tests {
         web,
     };
 
+    /// Never the same twice, and below those the system gives to whoever asks for any.
     pub fn free_port() -> u16 {
-        listen(0).unwrap().local_addr().unwrap().port()
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        loop {
+            let next = std::process::id() * 200 + NEXT.fetch_add(1, Ordering::Relaxed);
+            let port = 12_000 + (next % 20_000) as u16;
+            if listen(port).is_ok() {
+                return port;
+            }
+        }
     }
 
     fn problem(field: Field, reason: Reason) -> Result<(), Refused> {
