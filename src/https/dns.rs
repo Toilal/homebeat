@@ -1,4 +1,4 @@
-use std::{fmt::Write, net::Ipv4Addr, sync::Mutex, time::Duration};
+use std::{fmt::Write, net::Ipv4Addr, time::Duration};
 
 use axum::{
     body::Bytes,
@@ -11,7 +11,7 @@ use http_body_util::BodyExt;
 use instant_acme::BodyWrapper;
 use serde::Deserialize;
 use serde_json::json;
-use tokio::time::timeout;
+use tokio::{sync::Mutex, time::timeout};
 
 use super::{Client, Error, Services, is_public};
 use crate::settings::{self, DnsService, Token};
@@ -31,7 +31,8 @@ pub struct Dns {
     /// Gives the address it is asked from
     seen: String,
     client: Client,
-    /// The challenge that may be there, whoever asked for it still waiting or not
+    /// The challenge that may be there, whoever asked for it still waiting or not. Held while it
+    /// is written or removed.
     published: Mutex<Option<String>>,
 }
 
@@ -93,26 +94,28 @@ impl Dns {
     }
 
     pub async fn publish_challenge(&self, value: &str) -> Result<(), Error> {
-        self.remember(Some(value.to_owned()));
+        let mut published = self.published.lock().await;
+        *published = Some(value.to_owned());
         let written = self.write_challenge(value).await;
         if written.is_err() {
-            self.remember(None);
+            *published = None;
         }
         written
     }
 
     /// If there is one. It is tried once: the next challenge replaces one that stays.
     pub async fn remove_challenge(&self) {
-        let published = self.published.lock().unwrap().clone();
-        let Some(value) = published else { return };
-        if let Err(error) = self.clear_challenge(&value).await {
+        let mut published = self.published.lock().await;
+        let Some(value) = &*published else { return };
+        if let Err(error) = self.clear_challenge(value).await {
             eprintln!("https: the challenge stays published: {}", error.message);
         }
-        self.remember(None);
+        *published = None;
     }
 
-    fn remember(&self, challenge: Option<String>) {
-        *self.published.lock().unwrap() = challenge;
+    /// Waits for what is being written: a removal sent meanwhile could come first.
+    pub async fn written(&self) {
+        drop(self.published.lock().await);
     }
 
     async fn write_challenge(&self, value: &str) -> Result<(), Error> {
